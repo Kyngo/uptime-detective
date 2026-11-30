@@ -1,4 +1,6 @@
-# 🔍 Uptime Detective
+# Uptime Detective
+
+<img src="client/public/uptime-detective.png" width="64" height="64" alt="Uptime Detective logo">
 
 A self-hosted uptime monitoring system built with Vue 3 and Express.js. Monitor your services via HTTP, ICMP, DNS, TLS, TCP, and heartbeat checks with real-time dashboards, alerting, and public status pages.
 

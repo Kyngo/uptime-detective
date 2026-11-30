@@ -72,7 +72,7 @@ function closeMenu() {
       <span aria-hidden="true">☰</span>
     </button>
     <router-link to="/" class="flex items-center gap-2 font-bold tracking-tight text-slate-900 dark:text-white">
-      <span aria-hidden="true" class="brand-mark h-7 w-7"></span>
+      <img src="/uptime-detective.png" alt="" width="28" height="28" class="shrink-0 rounded-md" />
       Uptime Detective
     </router-link>
   </div>
@@ -88,7 +88,7 @@ function closeMenu() {
   >
     <div class="flex items-center justify-between gap-2 px-5 py-6">
       <router-link to="/" class="flex items-center gap-2.5 font-bold leading-tight tracking-tight text-slate-900 dark:text-white" @click="closeMenu">
-        <span aria-hidden="true" class="brand-mark h-9 w-9"></span>
+        <img src="/uptime-detective.png" alt="" width="36" height="36" class="shrink-0 rounded-lg" />
         <span>Uptime<br />Detective</span>
       </router-link>
       <button type="button" aria-label="Close navigation" class="rounded-md px-2 py-1 text-xl leading-none text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-700 lg:hidden" @click="closeMenu">
@@ -130,32 +130,3 @@ function closeMenu() {
     </div>
   </aside>
 </template>
-
-<style scoped>
-.brand-mark {
-  @apply relative inline-block shrink-0 rounded-lg bg-teal-800 text-white dark:bg-teal-300 dark:text-teal-950;
-}
-
-.brand-mark::before {
-  content: '';
-  position: absolute;
-  inset: 28% auto auto 28%;
-  width: 37%;
-  height: 37%;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-}
-
-.brand-mark::after {
-  content: '';
-  position: absolute;
-  top: 61%;
-  left: 58%;
-  width: 24%;
-  height: 2px;
-  border-radius: 2px;
-  background: currentColor;
-  transform: rotate(45deg);
-  transform-origin: left center;
-}
-</style>

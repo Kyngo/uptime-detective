@@ -32,6 +32,8 @@ Commands and notifications share the token, but not the destination: notificatio
 
 Optional BotFather steps:
 
+- Set the profile photo with the [official Uptime Detective logo](../branding/telegram-bot/uptime-detective-512.png). See the [branding instructions](../branding/telegram-bot/README.md).
+
 | Command | When to use |
 |---------|-------------|
 | `/setcommands` | Register the command list shown in the Telegram UI. The bot also registers it automatically on start. |

@@ -32,7 +32,7 @@ async function handleLogin() {
   <div class="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
     <div class="w-full max-w-sm">
       <div class="text-center mb-8">
-        <span class="text-4xl">🔍</span>
+        <img src="/uptime-detective.png" alt="" width="56" height="56" class="mx-auto rounded-xl" />
         <h1 class="text-2xl font-bold text-gray-900 dark:text-white mt-2">Uptime Detective</h1>
         <p class="text-gray-500 dark:text-gray-400 mt-1">Sign in to your dashboard</p>
       </div>

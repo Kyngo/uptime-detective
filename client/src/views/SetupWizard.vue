@@ -146,7 +146,7 @@ async function completeSetup() {
     <div class="w-full max-w-lg">
       <!-- Header -->
       <div class="text-center mb-8">
-        <span class="text-5xl">🔍</span>
+        <img src="/uptime-detective.png" alt="" width="64" height="64" class="mx-auto rounded-xl" />
         <h1 class="text-2xl font-bold text-gray-900 dark:text-white mt-3">Welcome to Uptime Detective</h1>
         <p class="text-gray-500 dark:text-gray-400 mt-1">Let's set up your monitoring instance</p>
       </div>
