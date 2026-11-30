@@ -8,7 +8,7 @@ import {
   Chart as ChartJS, CategoryScale, LinearScale, PointElement,
   LineElement, Title, Tooltip, Legend, Filler,
 } from 'chart.js';
-import type { MonitorWithStatus, Check } from '@uptime-detective/shared';
+import type { MonitorWithStatus, Check, ServerToClientEvents, UptimeResponse } from '@uptime-detective/shared';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
@@ -19,7 +19,7 @@ const { getSocket } = useSocket();
 
 const monitor = ref<MonitorWithStatus | null>(null);
 const checks = ref<Check[]>([]);
-const uptime = ref<{ uptime_percentage: number; total_checks: number } | null>(null);
+const uptime = ref<UptimeResponse | null>(null);
 const loading = ref(true);
 const timeframe = ref('24h');
 const monitorId = computed(() => Number(route.params.id));
@@ -58,25 +58,25 @@ async function fetchData() {
 }
 
 watch(timeframe, fetchData);
+const onStatus: ServerToClientEvents['monitor:status'] = (data) => {
+  if (data.monitor_id !== monitorId.value) return;
+  if (monitor.value) {
+    monitor.value.current_status = data.status;
+    monitor.value.last_check = data.check;
+  }
+  checks.value.unshift(data.check);
+  if (checks.value.length > 500) checks.value.pop();
+};
+
+let socket: ReturnType<typeof getSocket>;
 onMounted(() => {
-  fetchData();
-  fetchChannels();
-  const socket = getSocket();
-  socket.emit('subscribe:monitor', monitorId.value);
-  socket.on('monitor:status', (data) => {
-    if (data.monitor_id === monitorId.value) {
-      if (monitor.value) { monitor.value.current_status = data.status; monitor.value.last_check = data.check; }
-      checks.value.unshift(data.check);
-      if (checks.value.length > 500) checks.value.pop();
-    }
-  });
+  void fetchData();
+  void fetchChannels();
+  socket = getSocket();
+  socket.on('monitor:status', onStatus);
 });
 
-onUnmounted(() => {
-  const socket = getSocket();
-  socket.emit('unsubscribe:monitor', monitorId.value);
-  socket.off('monitor:status');
-});
+onUnmounted(() => socket?.off('monitor:status', onStatus));
 
 async function togglePause() {
   if (!monitor.value) return;
@@ -158,7 +158,7 @@ function channelIcon(type: string): string {
         <div class="text-xs text-gray-500">Avg Response (24h)</div>
       </div>
       <div class="bg-white dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-        <div class="text-xl font-bold" :class="(uptime?.uptime_percentage ?? 100) < 99 ? 'text-red-600' : 'text-green-600'">{{ uptime ? `${uptime.uptime_percentage}%` : '—' }}</div>
+        <div class="text-xl font-bold" :class="uptime?.uptime_percentage == null ? 'text-gray-500' : uptime.uptime_percentage < 99 ? 'text-red-600' : 'text-green-600'">{{ uptime?.uptime_percentage == null ? 'No data' : `${uptime.uptime_percentage}%` }}</div>
         <div class="text-xs text-gray-500">Uptime (30d)</div>
       </div>
       <div class="bg-white dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">

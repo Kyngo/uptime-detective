@@ -4,6 +4,7 @@ import { sendEmail } from './email.js';
 import { sendSlack } from './slack.js';
 import { sendDiscord } from './discord.js';
 import { sendTelegram } from './telegram.js';
+import { isInMaintenance } from '../maintenance-windows.js';
 import { isMonitorMuted } from '../mutes.js';
 import type { Monitor, NotificationType } from '@uptime-detective/shared';
 
@@ -19,21 +20,7 @@ export interface NotificationPayload {
   timestamp: string;
 }
 
-/**
- * Check if a monitor is currently in a maintenance window.
- */
-export function isInMaintenance(monitorId: number): boolean {
-  const db = getDb();
-  const now = new Date().toISOString();
-
-  const active = db.prepare(`
-    SELECT mw.id FROM maintenance_windows mw
-    JOIN maintenance_monitors mm ON mm.maintenance_id = mw.id
-    WHERE mm.monitor_id = ? AND mw.start_at <= ? AND mw.end_at >= ?
-  `).get(monitorId, now, now);
-
-  return !!active;
-}
+export { isInMaintenance };
 
 /**
  * Dispatch notifications for a monitor event.

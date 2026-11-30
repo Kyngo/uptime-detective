@@ -29,7 +29,7 @@ const form = ref({
     body_match: '',
     accepted_status_codes: '200-299',
     follow_redirects: true,
-    ignoreTls: true,
+    ignoreTls: false,
   },
   group_id: null as number | null,
   tags: '',
@@ -64,7 +64,7 @@ onMounted(async () => {
       form.value.config.body_match = monitor.config?.body_match || '';
       form.value.config.accepted_status_codes = monitor.config?.accepted_status_codes || '200-299';
       form.value.config.follow_redirects = monitor.config?.follow_redirects !== false;
-      form.value.config.ignoreTls = monitor.config?.ignoreTls !== false;
+      form.value.config.ignoreTls = monitor.config?.ignoreTls === true;
     } catch (err: any) { error.value = err.message; }
     finally { loading.value = false; }
   }
@@ -96,7 +96,7 @@ async function submit() {
         headers: Object.keys(headers).length > 0 ? headers : undefined,
         body: form.value.config.body || undefined,
         body_match: form.value.config.body_match || undefined,
-        accepted_status_codes: form.value.config.accepted_status_codes,
+        accepted_status_codes: form.value.config.accepted_status_codes || undefined,
         follow_redirects: form.value.config.follow_redirects,
         ignoreTls: form.value.config.ignoreTls,
       },

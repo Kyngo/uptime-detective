@@ -3,11 +3,12 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const mockGet = vi.fn();
 const mockAll = vi.fn();
 vi.mock('../../src/db/connection.js', () => ({
-  getDb: vi.fn(() => ({ prepare: vi.fn(() => ({ get: mockGet, all: mockAll })) })),
+  getDb: vi.fn(() => ({ prepare: vi.fn(() => ({ all: mockAll })) })),
 }));
+const maintenanceMock = vi.hoisted(() => ({ isInMaintenance: vi.fn(() => false) }));
+vi.mock('../../src/services/maintenance-windows.js', () => maintenanceMock);
 const mutesMock = vi.hoisted(() => ({ isMonitorMuted: vi.fn(() => false) }));
 vi.mock('../../src/services/mutes.js', () => ({
   isMonitorMuted: mutesMock.isMonitorMuted,
@@ -18,7 +19,7 @@ vi.mock('../../src/services/notifiers/slack.js', () => ({ sendSlack: vi.fn(async
 vi.mock('../../src/services/notifiers/discord.js', () => ({ sendDiscord: vi.fn(async () => {}) }));
 vi.mock('../../src/services/notifiers/telegram.js', () => ({ sendTelegram: vi.fn(async () => {}) }));
 
-import { isInMaintenance, dispatchNotifications, sendToChannel, type NotificationPayload } from '../../src/services/notifiers/dispatcher.js';
+import { dispatchNotifications, sendToChannel, type NotificationPayload } from '../../src/services/notifiers/dispatcher.js';
 import { sendWebhook } from '../../src/services/notifiers/webhook.js';
 import { sendEmail } from '../../src/services/notifiers/email.js';
 import { sendSlack } from '../../src/services/notifiers/slack.js';
@@ -44,28 +45,17 @@ describe('Notification Dispatcher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mutesMock.isMonitorMuted.mockReturnValue(false);
-  });
-
-  describe('isInMaintenance', () => {
-    it('returns true when in maintenance', () => {
-      mockGet.mockReturnValue({ id: 1 });
-      expect(isInMaintenance(1)).toBe(true);
-    });
-    it('returns false when not in maintenance', () => {
-      mockGet.mockReturnValue(undefined);
-      expect(isInMaintenance(1)).toBe(false);
-    });
+    maintenanceMock.isInMaintenance.mockReturnValue(false);
   });
 
   describe('dispatchNotifications', () => {
     it('suppresses during maintenance', async () => {
-      mockGet.mockReturnValue({ id: 1 });
+      maintenanceMock.isInMaintenance.mockReturnValue(true);
       await dispatchNotifications(monitor, payload);
       expect(sendWebhook).not.toHaveBeenCalled();
     });
 
     it('suppresses while the monitor is muted', async () => {
-      mockGet.mockReturnValueOnce(undefined);
       mutesMock.isMonitorMuted.mockReturnValue(true);
       await dispatchNotifications(monitor, payload);
       expect(mutesMock.isMonitorMuted).toHaveBeenCalledWith(monitor.id);
@@ -73,7 +63,6 @@ describe('Notification Dispatcher', () => {
     });
 
     it('sends to linked channels', async () => {
-      mockGet.mockReturnValueOnce(undefined);
       mockAll.mockReturnValueOnce([
         { id: 1, type: 'slack', config: '{"webhook_url":"https://hooks.slack.com/x"}' },
       ]);
@@ -82,7 +71,6 @@ describe('Notification Dispatcher', () => {
     });
 
     it('falls back to default channels', async () => {
-      mockGet.mockReturnValueOnce(undefined);
       mockAll.mockReturnValueOnce([]).mockReturnValueOnce([
         { id: 2, type: 'email', config: '{"to":"a@b.com"}', is_default: 1 },
       ]);
@@ -91,7 +79,6 @@ describe('Notification Dispatcher', () => {
     });
 
     it('does nothing without channels', async () => {
-      mockGet.mockReturnValueOnce(undefined);
       mockAll.mockReturnValueOnce([]).mockReturnValueOnce([]);
       await dispatchNotifications(monitor, payload);
       expect(sendWebhook).not.toHaveBeenCalled();

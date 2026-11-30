@@ -3,7 +3,7 @@
 A self-hosted uptime monitoring system built with Vue 3 and Express.js. Monitor your services via HTTP, ICMP, DNS, TLS, TCP, and heartbeat checks with real-time dashboards, alerting, and public status pages.
 
 ![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)
-![Node](https://img.shields.io/badge/node-22%2B-green.svg)
+![Node](https://img.shields.io/badge/node-24-green.svg)
 ![TypeScript](https://img.shields.io/badge/typescript-5.7-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
@@ -34,7 +34,7 @@ cp .env.example .env
 npm run dev
 ```
 
-Open http://localhost:5173 — the setup wizard will guide you through creating your admin account.
+Open http://localhost:5173 and enter the setup code from the server startup output to create your admin account. Set `SETUP_TOKEN` to supply your own code.
 
 Optional: control the instance from Telegram by adding a bot token in **Settings → Telegram Bot** (or `TELEGRAM_BOT_TOKEN`). See [Telegram Bot](docs/telegram.md).
 
@@ -44,7 +44,7 @@ Optional: control the instance from Telegram by adding a bot token in **Settings
 JWT_SECRET=$(openssl rand -base64 32) docker compose up --build -d
 ```
 
-Open http://localhost:3300.
+Open http://localhost:3300. For first-run setup, use the code from `docker compose logs uptime-detective` or your configured `SETUP_TOKEN`.
 
 ## Architecture
 
@@ -56,7 +56,7 @@ graph LR
     end
 
     subgraph Server["Express.js API"]
-        C[Scheduler<br/>node-cron]
+        C[Interval Scheduler]
         D[Check Engine<br/>HTTP / ICMP / DNS / TLS / TCP]
         E[Notifiers<br/>Webhook / Email / Slack / Discord / Telegram]
         F[(SQLite<br/>WAL mode)]

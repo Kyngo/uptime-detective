@@ -136,9 +136,9 @@ Query parameters:
 ### GET /monitors/:id/uptime
 
 Query parameters:
-- `days` — Number of days to calculate (default: 30)
+- `days` — UTC calendar days including today (1–365, default 30)
 
-Returns: `{ "uptime": 99.95, "total_checks": 4320, "successful_checks": 4318 }`
+The response includes `uptime_percentage`, `total_checks`, and `successful_checks`. With zero samples, `uptime_percentage` is `null`.
 
 ---
 
@@ -410,11 +410,12 @@ Errors: `400` missing or malformed `init_data` (missing `init_data`, malformed q
   "start_at": "2026-07-20T02:00:00Z",
   "end_at": "2026-07-20T04:00:00Z",
   "recurring": null,
+  "timezone": "Europe/Madrid",
   "monitor_ids": [1, 3, 5]
 }
 ```
 
-`recurring` options: `null`, `"daily"`, `"weekly"`, `"monthly"`
+`recurring` accepts `null`, `"daily"`, `"weekly"`, or `"monthly"`. Supply an IANA `timezone` to keep recurring windows on local time. The default is UTC.
 
 ---
 
@@ -426,7 +427,7 @@ Errors: `400` missing or malformed `init_data` (missing `init_data`, malformed q
 | GET/POST | `/heartbeat/:token` | Push heartbeat |
 | GET | `/health` | Health check |
 | GET | `/setup/status` | Check if initial setup is needed |
-| POST | `/setup/complete` | Complete initial setup (first-run only) |
+| POST | `/setup/complete` | Complete first-run setup with `setup_token` from the server startup logs or `SETUP_TOKEN` |
 | POST | `/telegram/webapp/auth` | Telegram Mini App login (signature-authenticated, see [above](#post-telegramwebappauth)) |
 
 ### GET /status/:slug

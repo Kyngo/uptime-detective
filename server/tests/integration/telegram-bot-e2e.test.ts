@@ -364,6 +364,7 @@ describe('Telegram bot E2E (real server + mock Bot API)', () => {
       NODE_ENV: 'development',
       JWT_SECRET: 'qa-e2e-secret-not-for-production',
       SESSION_EXPIRY: '7d',
+      SETUP_TOKEN: 'telegram-e2e-setup-code',
       DB_PATH,
       // The instance-wide bot under test:
       TELEGRAM_BOT_TOKEN: BOT_TOKEN,
@@ -770,7 +771,7 @@ describe('Telegram bot E2E (real server + mock Bot API)', () => {
     const setupResponse = await fetch(`${serverBaseUrl}/api/v1/setup/complete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'qaadmin', password: 'qa-password-123' }),
+      body: JSON.stringify({ username: 'qaadmin', password: 'qa-password-123', setup_token: 'telegram-e2e-setup-code' }),
     });
     expect(setupResponse.status).toBe(200);
     const setup = (await setupResponse.json()) as any;

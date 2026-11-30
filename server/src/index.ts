@@ -17,6 +17,7 @@ import { createApp } from './app.js';
 import { setupSocketIO } from './socket.js';
 import { migrate } from './db/migrate.js';
 import { getDb, closeDb } from './db/connection.js';
+import { startCheckRetention } from './services/check-retention.js';
 import { startAllMonitors, stopAllMonitors } from './services/scheduler.js';
 import { bootstrapTelegramAdmins } from './services/telegram/allowlist.js';
 import { startTelegramBot, stopTelegramBot } from './services/telegram/bot.js';
@@ -59,7 +60,7 @@ async function main() {
   const httpServer = createServer(app);
 
   // Setup Socket.IO
-  setupSocketIO(httpServer);
+  const io = setupSocketIO(httpServer);
   console.log('[socket] Socket.IO ready');
 
   // Import and register routes
@@ -71,7 +72,7 @@ async function main() {
   const { publicStatusRouter } = await import('./routes/public-status.js');
   const { notificationsRouter } = await import('./routes/notifications.js');
   const { maintenanceRouter } = await import('./routes/maintenance.js');
-  const { setupRouter } = await import('./routes/setup.js');
+  const { setupRouter, logSetupInstructions } = await import('./routes/setup.js');
   const { telegramRouter } = await import('./routes/telegram.js');
 
   app.use('/api/v1/setup', setupRouter); // Public — no auth required
@@ -85,13 +86,17 @@ async function main() {
   app.use('/api/v1', notificationsRouter);
   app.use('/api/v1', maintenanceRouter);
 
+  let stopCheckRetention: (() => void) | undefined;
+
   // Start server
   httpServer.listen(PORT, HOST, () => {
     console.log(`[server] Uptime Detective running at http://${HOST}:${PORT}`);
     console.log(`[server] Environment: ${process.env.NODE_ENV || 'development'}`);
 
     // Start all active monitors after server is listening
+    logSetupInstructions();
     startAllMonitors();
+    stopCheckRetention = startCheckRetention();
 
     // Telegram: bootstrap the allow list from TELEGRAM_ADMIN_USER_IDS, then start long polling.
     // Failures are logged, never fatal for the HTTP server.
@@ -103,23 +108,33 @@ async function main() {
     startTelegramBot().catch((error) => console.error('[telegram] Failed to start bot:', error));
   });
 
-  // Graceful shutdown
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
     console.log('\n[server] Shutting down...');
+    const deadline = setTimeout(() => process.exit(1), 5000);
+    deadline.unref();
     stopAllMonitors();
+    stopCheckRetention?.();
     try {
       await stopTelegramBot();
     } catch (error) {
       console.error('[telegram] Failed to stop bot cleanly:', error);
     }
-    httpServer.close(() => {
+
+    try {
+      // Socket.IO closes its connections and the attached HTTP server.
+      await io.close();
       closeDb();
+      clearTimeout(deadline);
       console.log('[server] Goodbye!');
       process.exit(0);
-    });
-
-    // Force exit after 5 seconds
-    setTimeout(() => process.exit(1), 5000);
+    } catch (error) {
+      console.error('[server] Shutdown failed:', error);
+      process.exit(1);
+    }
   };
 
   process.on('SIGINT', () => { void shutdown(); });

@@ -4,7 +4,6 @@
  */
 import type { MonitorType, MonitorWithStatus } from '@uptime-detective/shared';
 import { getDb } from '../../../db/connection.js';
-import { executeCheck } from '../../checker/index.js';
 import { getActiveMute } from '../../mutes.js';
 import {
   VALID_MONITOR_TYPES,
@@ -18,7 +17,7 @@ import {
   updateMonitor,
   validateCreateMonitorInput,
 } from '../../monitor-service.js';
-import { startMonitorJob, stopMonitorJob } from '../../scheduler.js';
+import { restartMonitorJob } from '../../scheduler.js';
 import { escapeHtml } from '../format.js';
 import type { InlineKeyboardMarkup } from '../types.js';
 import { editOrSend, firstLine, forceReply, sendReply, type CommandContext } from './context.js';
@@ -668,20 +667,7 @@ export async function handleRestart(
 
   for (const monitor of targets) {
     try {
-      stopMonitorJob(monitor.id);
-    } catch (err) {
-      console.error(`[telegram-commands] Could not stop job for monitor ${monitor.id}:`, err);
-    }
-
-    try {
-      await executeCheck(monitor);
-      restarted++;
-    } catch (err) {
-      failures.push({ id: monitor.id, name: monitor.name, error: firstLine(err) });
-    }
-
-    try {
-      startMonitorJob(monitor);
+      if (await restartMonitorJob(monitor)) restarted++;
     } catch (err) {
       failures.push({ id: monitor.id, name: monitor.name, error: firstLine(err) });
     }

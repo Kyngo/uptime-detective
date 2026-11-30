@@ -1,5 +1,6 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
+import { authenticateToken } from './middleware/auth.js';
 import type { ServerToClientEvents, ClientToServerEvents } from '@uptime-detective/shared';
 
 let io: Server<ClientToServerEvents, ServerToClientEvents> | null = null;
@@ -10,6 +11,15 @@ export function setupSocketIO(httpServer: HttpServer): Server<ClientToServerEven
       origin: process.env.NODE_ENV === 'production' ? false : 'http://localhost:5173',
       credentials: true,
     },
+  });
+
+  io.use((socket, next) => {
+    const { token } = socket.handshake.auth;
+    if (typeof token !== 'string' || !token || !authenticateToken(token)) {
+      next(new Error('Unauthorized'));
+      return;
+    }
+    next();
   });
 
   io.on('connection', (socket: Socket) => {

@@ -161,6 +161,7 @@ Maintenance windows let you schedule planned downtime and suppress notifications
   "start_at": "2026-07-20T02:00:00Z",
   "end_at": "2026-07-20T04:00:00Z",
   "recurring": null,
+  "timezone": "Europe/Madrid",
   "monitor_ids": [1, 3, 5]
 }
 ```
@@ -172,13 +173,13 @@ Maintenance windows let you schedule planned downtime and suppress notifications
 | `null` | One-time window |
 | `"daily"` | Repeats every day at the same time |
 | `"weekly"` | Repeats every week on the same day |
-| `"monthly"` | Repeats every month on the same date |
+| `"monthly"` | Repeats on the same date in months that contain it |
+
+Recurring windows use their saved time zone. The dashboard saves the browser time zone when scheduling a window. API requests that omit the time zone use UTC.
 
 ### During Active Maintenance
 
 - Notifications are **suppressed** for affected monitors
-- Monitor status shows as `MAINTENANCE` (status code 3)
-- Public status pages display a maintenance banner
 - Checks still run (so you can see when the service comes back)
 - Once the window ends, normal notification behavior resumes
 

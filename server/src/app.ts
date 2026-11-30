@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
+import { fileURLToPath } from 'url';
 
 export function createApp() {
   const app = express();
@@ -35,7 +36,7 @@ export function createApp() {
 
   // Serve static Vue SPA in production
   if (process.env.NODE_ENV === 'production') {
-    const clientDist = resolve(process.cwd(), 'client/dist');
+    const clientDist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
     if (existsSync(clientDist)) {
       app.use(express.static(clientDist));
       // SPA fallback — serve index.html for non-API routes

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
+import { getDailyCheckTotals } from '../services/check-retention.js';
 import { getDb } from '../db/connection.js';
 import type { MonitorStatus } from '@uptime-detective/shared';
 import { normalizeMonitorStatus } from '../services/checker/thresholds.js';
@@ -105,15 +106,21 @@ function enrichMonitor(db: any, monitor: any) {
   // flips after the configured failure/recovery threshold is reached.
   const currentStatus: MonitorStatus = normalizeMonitorStatus(monitor.status);
 
-  // 90-day uptime
-  const uptimeRow = db.prepare(`
-    SELECT COUNT(*) as total, SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END) as ok
-    FROM checks WHERE monitor_id = ? AND created_at >= datetime('now', '-90 days')
-  `).get(monitor.id) as { total: number; ok: number };
-  const uptime90d = uptimeRow.total > 0 ? Math.round((uptimeRow.ok / uptimeRow.total) * 10000) / 100 : 100;
-
-  // Daily uptime bars (last 90 days)
-  const dailyBars = getDailyUptimeBars(db, monitor.id, 90);
+  const totals = getDailyCheckTotals(monitor.id, 90);
+  const samples = totals.reduce((sum, day) => sum + day.total, 0);
+  const successful = totals.reduce((sum, day) => sum + day.successful, 0);
+  const uptime90d = samples ? Math.round(successful / samples * 10000) / 100 : null;
+  const byDay = new Map(totals.map(day => [day.day, day]));
+  const now = Date.now();
+  const dailyBars = Array.from({ length: 90 }, (_, index) => {
+    const date = new Date(now - (89 - index) * 86_400_000).toISOString().slice(0, 10);
+    const day = byDay.get(date);
+    return {
+      date,
+      uptime_pct: day ? Math.round(day.successful / day.total * 10000) / 100 : null,
+      total_checks: day?.total ?? 0,
+    };
+  });
 
   // Recent incidents (last 30 days, resolved)
   const incidents = db.prepare(`
@@ -133,31 +140,8 @@ function enrichMonitor(db: any, monitor: any) {
   };
 }
 
-/**
- * Generate daily uptime bars for the last N days.
- * Returns an array of { date, uptime_pct, total_checks } ordered oldest → newest.
- */
-function getDailyUptimeBars(db: any, monitorId: number, days: number): any[] {
-  const bars = db.prepare(`
-    SELECT 
-      DATE(created_at) as date,
-      COUNT(*) as total,
-      SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END) as ok
-    FROM checks
-    WHERE monitor_id = ? AND created_at >= datetime('now', ? || ' days')
-    GROUP BY DATE(created_at)
-    ORDER BY date ASC
-  `).all(monitorId, -days) as { date: string; total: number; ok: number }[];
-
-  return bars.map((b) => ({
-    date: b.date,
-    uptime_pct: b.total > 0 ? Math.round((b.ok / b.total) * 10000) / 100 : 100,
-    total_checks: b.total,
-  }));
-}
-
 function calculateOverallStatus(monitors: any[]): string {
-  if (monitors.length === 0) return 'operational';
+  if (monitors.length === 0) return 'no_data';
 
   const statuses = monitors.map((m) => m.current_status);
   if (statuses.some((s) => s === 'down')) {
@@ -167,5 +151,5 @@ function calculateOverallStatus(monitors: any[]): string {
   }
   if (statuses.some((s) => s === 'degraded')) return 'degraded_performance';
   if (statuses.some((s) => s === 'maintenance')) return 'maintenance';
-  return 'operational';
+  return statuses.every(status => status === 'up') ? 'operational' : 'no_data';
 }

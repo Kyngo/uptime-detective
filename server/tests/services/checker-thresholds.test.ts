@@ -55,6 +55,7 @@ const SCHEMA = `
     tags JSON DEFAULT '[]',
     active INTEGER DEFAULT 1,
     heartbeat_token TEXT UNIQUE,
+    last_heartbeat_at INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );

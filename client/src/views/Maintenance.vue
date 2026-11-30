@@ -7,7 +7,9 @@ const windows = ref<any[]>([]);
 const monitors = ref<any[]>([]);
 const loading = ref(true);
 const showForm = ref(false);
-const editingId = ref<number | null>(null);
+const editingWindow = ref<any>(null);
+const formError = ref('');
+const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const form = ref({ title: '', description: '', start_at: '', end_at: '', recurring: '', monitor_ids: [] as number[] });
 
@@ -21,18 +23,26 @@ async function fetchAll() {
 }
 
 function openCreate() {
-  editingId.value = null;
+  editingWindow.value = null;
+  formError.value = '';
   form.value = { title: '', description: '', start_at: '', end_at: '', recurring: '', monitor_ids: [] };
   showForm.value = true;
 }
 
+function toLocalInput(timestamp: string): string {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 function openEdit(w: any) {
-  editingId.value = w.id;
+  editingWindow.value = w;
+  formError.value = '';
   form.value = {
     title: w.title,
     description: w.description || '',
-    start_at: w.start_at?.slice(0, 16) || '',
-    end_at: w.end_at?.slice(0, 16) || '',
+    start_at: toLocalInput(w.start_at),
+    end_at: toLocalInput(w.end_at),
     recurring: w.recurring || '',
     monitor_ids: (w.monitors || []).map((m: any) => m.id),
   };
@@ -40,16 +50,28 @@ function openEdit(w: any) {
 }
 
 async function submit() {
+  formError.value = '';
   try {
-    const payload = { ...form.value, recurring: form.value.recurring || null };
-    if (editingId.value) {
-      await api.put(`/api/v1/maintenance/${editingId.value}`, payload);
+    const existing = editingWindow.value;
+    const datesChanged = !existing || toLocalInput(existing.start_at) !== form.value.start_at
+      || toLocalInput(existing.end_at) !== form.value.end_at;
+    const payload = {
+      ...form.value,
+      recurring: form.value.recurring || null,
+      start_at: datesChanged ? new Date(form.value.start_at).toISOString() : existing.start_at,
+      end_at: datesChanged ? new Date(form.value.end_at).toISOString() : existing.end_at,
+      timezone: datesChanged ? localTimezone : existing.timezone,
+    };
+    if (existing) {
+      await api.put(`/api/v1/maintenance/${existing.id}`, payload);
     } else {
       await api.post('/api/v1/maintenance', payload);
     }
     showForm.value = false;
     await fetchAll();
-  } catch {}
+  } catch (err) {
+    formError.value = err instanceof Error ? err.message : 'Could not save maintenance window';
+  }
 }
 
 async function deleteWindow(id: number) {
@@ -59,8 +81,7 @@ async function deleteWindow(id: number) {
 }
 
 function isActive(w: any): boolean {
-  const now = new Date();
-  return new Date(w.start_at) <= now && new Date(w.end_at) >= now;
+  return w.is_active;
 }
 
 function toggleMonitor(id: number) {
@@ -82,7 +103,7 @@ onMounted(fetchAll);
     <!-- Form modal -->
     <div v-if="showForm" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" @click.self="showForm = false">
       <div class="bg-white dark:bg-gray-800 rounded-xl p-6 w-full max-w-lg shadow-xl max-h-[80vh] overflow-y-auto">
-        <h2 class="text-lg font-bold text-gray-900 dark:text-white mb-4">{{ editingId ? 'Edit' : 'Schedule' }} Maintenance</h2>
+        <h2 class="text-lg font-bold text-gray-900 dark:text-white mb-4">{{ editingWindow ? 'Edit' : 'Schedule' }} Maintenance</h2>
         <form @submit.prevent="submit" class="space-y-4">
           <div>
             <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Title</label>
@@ -92,6 +113,8 @@ onMounted(fetchAll);
             <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Description</label>
             <textarea v-model="form.description" rows="2" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"></textarea>
           </div>
+          <p v-if="formError" role="alert" class="text-sm text-red-600">{{ formError }}</p>
+          <p class="text-xs text-gray-500">Times are entered in {{ localTimezone }}.</p>
           <div class="grid grid-cols-2 gap-4">
             <div>
               <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Start</label>
@@ -122,7 +145,7 @@ onMounted(fetchAll);
           </div>
           <div class="flex justify-end gap-2">
             <button type="button" @click="showForm = false" class="px-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg">Cancel</button>
-            <button type="submit" class="px-4 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700">{{ editingId ? 'Update' : 'Schedule' }}</button>
+            <button type="submit" class="px-4 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700">{{ editingWindow ? 'Update' : 'Schedule' }}</button>
           </div>
         </form>
       </div>

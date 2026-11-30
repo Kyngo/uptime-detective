@@ -27,17 +27,18 @@ export function persistCheck(monitorId: number, result: CheckResult): void {
 }
 
 /** Count consecutive checks with `status`, ending at the most recent check. */
-function countConsecutiveChecks(monitorId: number, status: CheckStatus, limit: number): number {
+function countConsecutiveChecks(monitor: Monitor, status: CheckStatus, limit: number): number {
   const db = getDb();
   const rows = db
     .prepare(
-      'SELECT status FROM checks WHERE monitor_id = ? ORDER BY created_at DESC, id DESC LIMIT ?'
+      'SELECT status, message FROM checks WHERE monitor_id = ? ORDER BY created_at DESC, id DESC LIMIT ?'
     )
-    .all(monitorId, limit) as { status: number }[];
+    .all(monitor.id, limit) as { status: number; message: string | null }[];
 
   let count = 0;
   for (const row of rows) {
     if (Number(row.status) !== status) break;
+    if (monitor.type === 'heartbeat' && status === 1 && row.message !== 'Heartbeat received') break;
     count++;
   }
   return count;
@@ -70,9 +71,9 @@ export function handleStatusTransition(monitor: Monitor, result: CheckResult): M
 
   // Count only the current streak; the just-persisted check is the newest row.
   const consecutiveFailures =
-    result.status === 0 ? countConsecutiveChecks(monitor.id, 0, failureThreshold) : 0;
+    result.status === 0 ? countConsecutiveChecks(monitor, 0, failureThreshold) : 0;
   const consecutiveSuccesses =
-    result.status === 1 ? countConsecutiveChecks(monitor.id, 1, recoveryThreshold) : 0;
+    result.status === 1 ? countConsecutiveChecks(monitor, 1, recoveryThreshold) : 0;
 
   const nextStatus = computeNextMonitorStatus({
     previousStatus: prevStatus,

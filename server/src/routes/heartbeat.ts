@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { getDb } from '../db/connection.js';
 import { recordHeartbeat } from '../services/checker/heartbeat.js';
 import type { Monitor } from '@uptime-detective/shared';
@@ -13,7 +13,7 @@ export const heartbeatRouter = Router();
  * 
  * Also supports POST for flexibility.
  */
-heartbeatRouter.all('/heartbeat/:token', (req, res) => {
+const receiveHeartbeat: RequestHandler<{ token: string }> = (req, res) => {
   const { token } = req.params;
 
   const db = getDb();
@@ -34,7 +34,10 @@ heartbeatRouter.all('/heartbeat/:token', (req, res) => {
   };
 
   // Record the heartbeat
-  recordHeartbeat(monitor);
+  if (monitor.active && req.method !== 'HEAD') recordHeartbeat(monitor);
 
   res.json({ ok: true, msg: 'Heartbeat received' });
-});
+};
+
+heartbeatRouter.get('/heartbeat/:token', receiveHeartbeat);
+heartbeatRouter.post('/heartbeat/:token', receiveHeartbeat);

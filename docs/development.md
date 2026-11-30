@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js 22+
+- Node.js 24 (used by CI and Docker)
 - npm 10+
 
 ## Getting Started
@@ -76,7 +76,7 @@ uptime-detective/
 │       │   ├── telegram.ts     # Telegram bot settings, allow list, Mini App auth
 │       │   └── setup.ts        # First-run setup wizard
 │       └── services/
-│           ├── scheduler.ts    # node-cron job management
+│           ├── scheduler.ts    # monitor timers and check lifecycle
 │           ├── monitor-service.ts # Shared monitor CRUD (HTTP API + bot)
 │           ├── mutes.ts        # Notification mutes (per monitor / global)
 │           ├── telegram/       # Single-bot Telegram integration

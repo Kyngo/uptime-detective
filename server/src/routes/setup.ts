@@ -1,111 +1,99 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
+import { z } from 'zod';
 import { getDb } from '../db/connection.js';
 import { signToken } from '../middleware/auth.js';
 
 export const setupRouter = Router();
+const generatedSetupToken = randomBytes(24).toString('base64url');
 
-/**
- * Check if the initial setup has been completed.
- * Setup is NOT needed if:
- * - The 'setup_completed' setting is 'true', OR
- * - Users already exist (covers pre-wizard installations that were seeded)
- */
+const setupInput = z.object({
+  setup_token: z.string().min(1),
+  username: z.string().trim().min(3).max(100),
+  password: z.string().min(6).refine(value => Buffer.byteLength(value) <= 72, 'Password must be at most 72 bytes'),
+  notifications: z.array(z.object({
+    name: z.string().trim().min(1),
+    type: z.enum(['webhook', 'email', 'slack', 'discord', 'telegram']),
+    config: z.record(z.string(), z.unknown()),
+    is_default: z.boolean().optional(),
+  })).default([]),
+});
+
 function isSetupNeeded(): boolean {
   const db = getDb();
-
-  const setting = db
-    .prepare("SELECT value FROM settings WHERE key = 'setup_completed'")
-    .get() as { value: string } | undefined;
-
-  if (setting?.value === 'true') {
-    return false;
-  }
-
-  // If users already exist (e.g., from db:seed), setup isn't needed
-  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-  if (userCount.count > 0) {
-    // Auto-mark setup as complete for existing installations
-    db.prepare(
-      "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('setup_completed', 'true', CURRENT_TIMESTAMP)"
-    ).run();
-    return false;
-  }
-
-  return true;
+  return !db.prepare("SELECT 1 FROM settings WHERE key = 'setup_completed' AND value = 'true'").get()
+    && !db.prepare('SELECT 1 FROM users LIMIT 1').get();
 }
 
-// GET /api/v1/setup/status — check if setup is needed (public, no auth)
+function setupToken(): string {
+  return process.env.SETUP_TOKEN || generatedSetupToken;
+}
+
+export function logSetupInstructions(): void {
+  if (isSetupNeeded()) {
+    console.log(process.env.SETUP_TOKEN
+      ? '[setup] Enter the configured SETUP_TOKEN in the setup wizard.'
+      : `[setup] Enter this one-time code in the setup wizard: ${setupToken()}`);
+  }
+}
+
 setupRouter.get('/status', (_req, res) => {
   res.json({ needsSetup: isSetupNeeded() });
 });
 
-// POST /api/v1/setup/complete — perform initial setup (public, only works once)
 setupRouter.post('/complete', async (req, res) => {
   if (!isSetupNeeded()) {
     res.status(403).json({ error: 'Setup has already been completed' });
     return;
   }
 
-  const { username, password, notifications } = req.body;
-
-  // Validate required fields
-  if (!username || !password) {
-    res.status(400).json({ error: 'Username and password are required' });
+  const parsed = setupInput.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid setup details' });
     return;
   }
 
-  if (username.length < 3) {
-    res.status(400).json({ error: 'Username must be at least 3 characters' });
+  const { setup_token, username, password, notifications } = parsed.data;
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  if (!timingSafeEqual(digest(setup_token), digest(setupToken()))) {
+    res.status(403).json({ error: 'Invalid setup code' });
     return;
   }
-
-  if (password.length < 6) {
-    res.status(400).json({ error: 'Password must be at least 6 characters' });
-    return;
-  }
-
-  const db = getDb();
 
   try {
-    // 1. Delete any existing seed users and create the admin user
-    db.prepare('DELETE FROM users').run();
-
     const passwordHash = await bcrypt.hash(password, 12);
-    const userResult = db.prepare(
-      'INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)'
-    ).run(username, passwordHash, 'admin');
+    const db = getDb();
+    const completeSetup = db.transaction(() => {
+      if (!isSetupNeeded()) return null;
 
-    // 2. Create notification channels if provided
-    if (notifications && Array.isArray(notifications)) {
-      for (const notif of notifications) {
-        if (!notif.name || !notif.type || !notif.config) continue;
+      const { lastInsertRowid } = db.prepare(
+        "INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')"
+      ).run(username, passwordHash);
 
-        const validTypes = ['webhook', 'email', 'slack', 'discord', 'telegram'];
-        if (!validTypes.includes(notif.type)) continue;
-
-        db.prepare(
-          'INSERT INTO notifications (name, type, config, is_default) VALUES (?, ?, ?, ?)'
-        ).run(notif.name, notif.type, JSON.stringify(notif.config), notif.is_default ? 1 : 0);
+      const insertChannel = db.prepare(
+        'INSERT INTO notifications (name, type, config, is_default) VALUES (?, ?, ?, ?)'
+      );
+      for (const channel of notifications) {
+        insertChannel.run(channel.name, channel.type, JSON.stringify(channel.config), channel.is_default ? 1 : 0);
       }
-    }
 
-    // 3. Mark setup as complete
-    db.prepare(
-      "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('setup_completed', 'true', CURRENT_TIMESTAMP)"
-    ).run();
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('setup_completed', 'true', CURRENT_TIMESTAMP)"
+      ).run();
 
-    // 4. Generate JWT token for immediate login
-    const userId = userResult.lastInsertRowid as number;
-    const token = signToken({ id: userId, username, role: 'admin' });
-
-    res.json({
-      message: 'Setup completed successfully',
-      token,
-      user: { id: userId, username, role: 'admin' },
+      const user = { id: Number(lastInsertRowid), username, role: 'admin' };
+      return { token: signToken(user), user };
     });
-  } catch (err: any) {
+
+    const session = completeSetup.immediate();
+    if (!session) {
+      res.status(403).json({ error: 'Setup has already been completed' });
+      return;
+    }
+    res.json({ message: 'Setup completed successfully', ...session });
+  } catch (err) {
     console.error('[setup] Error completing setup:', err);
-    res.status(500).json({ error: 'Setup failed: ' + err.message });
+    res.status(500).json({ error: 'Setup failed' });
   }
 });

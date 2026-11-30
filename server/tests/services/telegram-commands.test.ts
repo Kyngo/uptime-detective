@@ -22,6 +22,8 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('../../src/services/telegram/api.js', () => apiMock);
 
 const schedulerMock = vi.hoisted(() => ({
+  MAX_INTERVAL_SECONDS: 2_147_483,
+  restartMonitorJob: vi.fn(async (_monitor: unknown) => true),
   startMonitorJob: vi.fn(),
   stopMonitorJob: vi.fn(),
   updateMonitorJob: vi.fn(),
@@ -36,9 +38,6 @@ vi.mock('../../src/socket.js', () => ({
     throw new Error('Socket.IO not initialized');
   },
 }));
-
-const executeCheckMock = vi.hoisted(() => vi.fn(async (_monitor: unknown) => undefined));
-vi.mock('../../src/services/checker/index.js', () => ({ executeCheck: executeCheckMock }));
 
 const checkerMocks = vi.hoisted(() => ({
   performHttpCheck: vi.fn(async () => ({ status: 1, response_time: 42, status_code: 200, message: null })),
@@ -98,6 +97,7 @@ const MONITORS_SCHEMA = `
     tags JSON DEFAULT '[]',
     active INTEGER DEFAULT 1,
     heartbeat_token TEXT UNIQUE,
+    last_heartbeat_at INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
@@ -349,7 +349,7 @@ beforeEach(() => {
   apiMock.sendMessage.mockResolvedValue({});
   apiMock.editMessageText.mockResolvedValue({});
   apiMock.answerCallbackQuery.mockResolvedValue(true);
-  executeCheckMock.mockResolvedValue(undefined);
+  schedulerMock.restartMonitorJob.mockResolvedValue(true);
   checkerMocks.performHttpCheck.mockResolvedValue({ status: 1, response_time: 42, status_code: 200, message: null });
   checkerMocks.performTcpCheck.mockResolvedValue({ status: 1, response_time: 12, status_code: null, message: 'Connected' });
   checkerMocks.performDnsCheck.mockResolvedValue({ status: 1, response_time: 15, status_code: null, message: 'Resolved: 1.2.3.4' });
@@ -881,22 +881,20 @@ describe('/restart', () => {
   it('runs a check immediately for one monitor', async () => {
     await handleTelegramUpdate(messageUpdate('/restart 1'));
 
-    expect(executeCheckMock).toHaveBeenCalledTimes(1);
-    expect(executeCheckMock.mock.calls[0][0]).toMatchObject({ id: 1, name: 'Main API' });
-    expect(schedulerMock.stopMonitorJob).toHaveBeenCalledWith(1);
-    expect(schedulerMock.startMonitorJob).toHaveBeenCalled();
+    expect(schedulerMock.restartMonitorJob).toHaveBeenCalledTimes(1);
+    expect(schedulerMock.restartMonitorJob.mock.calls[0][0]).toMatchObject({ id: 1, name: 'Main API' });
     expect(lastSendText()).toContain('Ran checks for 1 monitor');
   });
 
   it('defaults to all active monitors', async () => {
     await handleTelegramUpdate(messageUpdate('/restart'));
 
-    expect(executeCheckMock).toHaveBeenCalledTimes(3); // monitors 1, 2 and 10 are active
+    expect(schedulerMock.restartMonitorJob).toHaveBeenCalledTimes(3); // monitors 1, 2 and 10 are active
     expect(lastSendText()).toContain('Ran checks for 3 monitors');
   });
 
   it('reports failures without throwing', async () => {
-    executeCheckMock.mockRejectedValueOnce(new Error('checker exploded'));
+    schedulerMock.restartMonitorJob.mockRejectedValueOnce(new Error('checker exploded'));
 
     await handleTelegramUpdate(messageUpdate('/restart'));
 
@@ -919,7 +917,7 @@ describe('/ping', () => {
     expect(text).toContain('200');
     expect(countRows('monitors')).toBe(monitorsBefore);
     expect(countRows('checks')).toBe(checksBefore);
-    expect(executeCheckMock).not.toHaveBeenCalled();
+    expect(schedulerMock.restartMonitorJob).not.toHaveBeenCalled();
   });
 
   it('routes tcp, tls, dns and icmp targets to the right checker', async () => {

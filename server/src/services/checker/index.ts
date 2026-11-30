@@ -9,18 +9,18 @@ import { executeHeartbeatCheck } from './heartbeat.js';
 /**
  * Route a check to the appropriate checker based on monitor type.
  */
-export async function executeCheck(monitor: Monitor): Promise<void> {
+export async function executeCheck(monitor: Monitor, isCurrent = () => true): Promise<void> {
   switch (monitor.type) {
     case 'http':
-      return executeHttpCheck(monitor);
+      return executeHttpCheck(monitor, isCurrent);
     case 'icmp':
-      return executeIcmpCheck(monitor);
+      return executeIcmpCheck(monitor, isCurrent);
     case 'dns':
-      return executeDnsCheck(monitor);
+      return executeDnsCheck(monitor, isCurrent);
     case 'tls':
-      return executeTlsCheck(monitor);
+      return executeTlsCheck(monitor, isCurrent);
     case 'tcp':
-      return executeTcpCheck(monitor);
+      return executeTcpCheck(monitor, isCurrent);
     case 'heartbeat':
       return executeHeartbeatCheck(monitor);
     default:

@@ -16,6 +16,9 @@ services:
       - HOST=0.0.0.0
       - DB_PATH=/app/data/uptime-detective.db
       - JWT_SECRET=${JWT_SECRET:-please-change-this-secret}
+      - SETUP_TOKEN=${SETUP_TOKEN:-}
+      - CHECK_RETENTION_DAYS=${CHECK_RETENTION_DAYS:-90}
+      - ALLOW_PRIVATE_IPS=${ALLOW_PRIVATE_IPS:-false}
       - SESSION_EXPIRY=${SESSION_EXPIRY:-7d}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}

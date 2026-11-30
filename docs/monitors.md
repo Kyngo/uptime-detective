@@ -20,7 +20,7 @@ Every monitor has these common fields:
 | `name` | string | required | Human-readable label |
 | `type` | enum | required | `http`, `icmp`, `dns`, `tls`, `tcp`, `heartbeat` |
 | `target` | string | required | URL, hostname, or IP (depends on type) |
-| `interval` | integer | `60` | Check frequency in seconds (min: 20s) |
+| `interval` | integer | `60` | Time between scheduled ticks, in seconds. A tick is skipped if a check for the monitor is still running. |
 | `timeout` | integer | `10000` | Max wait time in ms |
 | `retries` | integer | `1` | Retry count before marking DOWN |
 | `retry_interval` | integer | `30` | Seconds between retries |
@@ -71,6 +71,8 @@ Thresholds can be edited at any time from **Monitors → Edit monitor** or via
 `PUT /api/v1/monitors/:id`. The new values take effect on the next check.
 
 ## HTTP Monitors
+
+New HTTP monitors verify TLS certificates by default. Enable **Ignore TLS/SSL certificate errors** or set `config.ignoreTls: true` for targets using a self-signed certificate. Body matching accepts up to 1 MiB of decoded response data and uses the same timeout as the request.
 
 Additional config (stored in `config` JSON field):
 
@@ -137,7 +139,7 @@ Unlike other types, heartbeat monitors are **passive**. Instead of the system ch
 2. A unique token is auto-generated (visible in monitor detail)
 3. Your service pings the heartbeat URL periodically
 4. The scheduler checks if a beat was received within 2× the configured interval
-5. If no beat received: marked DOWN after `failure_threshold` consecutive missed checks, notifications fire
+5. If no beat arrives, consecutive missed deadlines count toward `failure_threshold`. Actual pushes count toward `recovery_threshold`.
 
 ### Usage
 
@@ -160,7 +162,7 @@ No authentication required — the token itself is the auth.
 
 ### Grace Period
 
-Newly created heartbeat monitors have a grace period — they won't be marked DOWN until at least 2× their interval has passed without a beat. This prevents false alerts on creation.
+A new heartbeat monitor stays pending until it receives a push or misses its first deadline after 2× its interval. Check history records received pushes and missed deadlines.
 
 ## Status Values
 

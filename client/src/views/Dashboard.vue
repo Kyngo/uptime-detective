@@ -1,288 +1,279 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import type { Group, MonitorStatus, MonitorWithStatus, ServerToClientEvents } from '@uptime-detective/shared';
+import DashboardMonitorRow from '../components/DashboardMonitorRow.vue';
 import { useApi } from '../composables/useApi.js';
 import { useSocket } from '../composables/useSocket.js';
-import type { MonitorWithStatus } from '@uptime-detective/shared';
+
+type DisplayStatus = MonitorStatus | 'paused';
+
+const statusLabels = {
+  up: 'Up',
+  down: 'Down',
+  degraded: 'Degraded',
+  maintenance: 'Maintenance',
+  paused: 'Paused',
+  pending: 'Pending',
+} satisfies Record<DisplayStatus, string>;
+const statusColors: Record<DisplayStatus, string> = {
+  up: 'text-emerald-700 dark:text-emerald-400',
+  down: 'text-rose-700 dark:text-rose-400',
+  degraded: 'text-amber-800 dark:text-amber-300',
+  maintenance: 'text-indigo-700 dark:text-indigo-300',
+  paused: 'text-slate-600 dark:text-slate-300',
+  pending: 'text-slate-600 dark:text-slate-300',
+};
+const statuses: DisplayStatus[] = ['up', 'down', 'degraded', 'maintenance', 'paused', 'pending'];
+const statusOrder: DisplayStatus[] = ['down', 'degraded', 'maintenance', 'pending', 'up', 'paused'];
+const typeLabels = {
+  http: 'HTTP',
+  icmp: 'Ping',
+  dns: 'DNS',
+  tls: 'TLS',
+  tcp: 'TCP',
+  heartbeat: 'Heartbeat',
+} satisfies Record<MonitorWithStatus['type'], string>;
 
 const api = useApi();
 const { getSocket } = useSocket();
 const monitors = ref<MonitorWithStatus[]>([]);
-const groups = ref<any[]>([]);
+const groups = ref<Group[]>([]);
 const loading = ref(true);
 const error = ref('');
-const collapsedGroups = ref<Set<string>>(new Set());
+const search = ref('');
+const filter = ref<DisplayStatus | 'all'>('all');
+const inventoryHeading = ref<HTMLElement | null>(null);
 
-const summary = computed(() => {
-  const total = monitors.value.length;
-  const up = monitors.value.filter(m => m.current_status === 'up').length;
-  const down = monitors.value.filter(m => m.current_status === 'down').length;
-  const paused = monitors.value.filter(m => !m.active).length;
-  return { total, up, down, paused };
-});
+const groupNames = computed(() => new Map<number | null, string>(groups.value.map(group => [group.id, group.name])));
+const inventory = computed(() => monitors.value.map(monitor => ({
+  monitor,
+  status: monitor.active ? monitor.current_status : 'paused' as const,
+  group: groupNames.value.get(monitor.group_id) ?? 'Ungrouped',
+  type: typeLabels[monitor.type],
+})).sort((a, b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status)
+  || a.monitor.name.localeCompare(b.monitor.name)));
 
-interface MonitorGroup {
-  id: number | null;
-  name: string;
-  slug: string;
-  monitors: MonitorWithStatus[];
-}
-
-const groupedMonitors = computed<MonitorGroup[]>(() => {
-  const groupMap = new Map<number | null, MonitorGroup>();
-
-  for (const g of groups.value) {
-    groupMap.set(g.id, { id: g.id, name: g.name, slug: g.slug, monitors: [] });
-  }
-  groupMap.set(null, { id: null, name: 'Ungrouped', slug: 'ungrouped', monitors: [] });
-
-  for (const monitor of monitors.value) {
-    const groupId = monitor.group_id || null;
-    if (groupMap.has(groupId)) {
-      groupMap.get(groupId)!.monitors.push(monitor);
-    } else {
-      groupMap.get(null)!.monitors.push(monitor);
-    }
-  }
-
-  const result: MonitorGroup[] = [];
-  for (const g of groups.value) {
-    const group = groupMap.get(g.id)!;
-    if (group.monitors.length > 0) result.push(group);
-  }
-  const ungrouped = groupMap.get(null)!;
-  if (ungrouped.monitors.length > 0) result.push(ungrouped);
-
+const counts = computed(() => {
+  const result: Record<DisplayStatus, number> = {
+    up: 0, down: 0, degraded: 0, maintenance: 0, paused: 0, pending: 0,
+  };
+  for (const row of inventory.value) result[row.status]++;
   return result;
 });
 
-// Distribute groups across two columns (round-robin)
-const leftColumn = computed(() => groupedMonitors.value.filter((_, i) => i % 2 === 0));
-const rightColumn = computed(() => groupedMonitors.value.filter((_, i) => i % 2 === 1));
+const downMonitors = computed(() => inventory.value.filter(row => row.status === 'down'));
+const firstDown = computed(() => downMonitors.value[0]?.monitor);
+const outageDescription = computed(() => {
+  const monitor = firstDown.value;
+  if (!monitor) return '';
+  if (downMonitors.value.length > 1) return downMonitors.value.map(row => row.monitor.name).join(', ');
 
-function toggleGroup(slug: string) {
-  if (collapsedGroups.value.has(slug)) {
-    collapsedGroups.value.delete(slug);
-  } else {
-    collapsedGroups.value.add(slug);
-  }
+  const check = monitor.last_check;
+  if (check?.status === 1) return `${monitor.name} · Latest check passed, awaiting recovery`;
+  const code = monitor.type === 'http' && check?.status_code ? `HTTP ${check.status_code}` : '';
+  return [monitor.name, code, check?.message].filter(Boolean).join(' · ');
+});
+
+const visibleMonitors = computed(() => {
+  const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return inventory.value.filter(({ monitor, status, group, type }) => {
+    if (filter.value !== 'all' && status !== filter.value) return false;
+    const searchable = [monitor.name, monitor.target, group, type, monitor.type, ...(monitor.tags ?? [])]
+      .join(' ').toLowerCase();
+    return terms.every(term => searchable.includes(term));
+  });
+});
+
+function showDownMonitors() {
+  filter.value = 'down';
+  search.value = '';
+  inventoryHeading.value?.focus();
 }
 
-function isCollapsed(slug: string): boolean {
-  return collapsedGroups.value.has(slug);
-}
-
-function groupStatus(group: MonitorGroup): string {
-  if (group.monitors.some(m => m.current_status === 'down')) return 'down';
-  if (group.monitors.some(m => m.current_status === 'degraded')) return 'degraded';
-  if (group.monitors.every(m => m.current_status === 'up')) return 'up';
-  return 'pending';
-}
-
-function groupStatusColor(status: string): string {
-  const map: Record<string, string> = { up: 'bg-green-500', down: 'bg-red-500', degraded: 'bg-yellow-500' };
-  return map[status] || 'bg-gray-400';
-}
-
-function statusColor(status: string): string {
-  const map: Record<string, string> = { up: 'bg-green-500', down: 'bg-red-500', degraded: 'bg-yellow-500', maintenance: 'bg-blue-500' };
-  return map[status] || 'bg-gray-400';
-}
+let requestId = 0;
+let requestInProgress = false;
+const pendingChecks = new Map<number, Parameters<ServerToClientEvents['monitor:status']>[0]>();
 
 async function fetchMonitors() {
+  const id = ++requestId;
+  requestInProgress = true;
+  pendingChecks.clear();
   try {
     const [monitorsData, groupsData] = await Promise.all([
       api.get<MonitorWithStatus[]>('/api/v1/monitors'),
-      api.get<any[]>('/api/v1/groups'),
+      api.get<Group[]>('/api/v1/groups'),
     ]);
+    if (id !== requestId) return;
+    for (const monitor of monitorsData) {
+      const update = pendingChecks.get(monitor.id);
+      if (update) {
+        monitor.current_status = update.status;
+        monitor.last_check = update.check;
+      }
+    }
     monitors.value = monitorsData;
     groups.value = groupsData;
     error.value = '';
-
-    // Collapse all groups by default except "Ungrouped"
-    for (const g of groupsData) {
-      collapsedGroups.value.add(g.slug);
-    }
-  } catch (err: any) {
-    error.value = err.message;
+  } catch (err) {
+    if (id === requestId) error.value = err instanceof Error ? err.message : 'Could not load monitors.';
   } finally {
-    loading.value = false;
+    if (id === requestId) {
+      loading.value = false;
+      requestInProgress = false;
+      pendingChecks.clear();
+    }
   }
 }
 
+function retry() {
+  loading.value = true;
+  error.value = '';
+  void fetchMonitors();
+}
+
+const onStatus: ServerToClientEvents['monitor:status'] = (data) => {
+  if (requestInProgress) pendingChecks.set(data.monitor_id, data);
+  const monitor = monitors.value.find(item => item.id === data.monitor_id);
+  if (monitor) {
+    monitor.current_status = data.status;
+    monitor.last_check = data.check;
+  }
+};
+
+let socket: ReturnType<typeof getSocket>;
 onMounted(() => {
-  fetchMonitors();
-  const socket = getSocket();
-  socket.on('monitor:status', (data) => {
-    const idx = monitors.value.findIndex(m => m.id === data.monitor_id);
-    if (idx !== -1) {
-      monitors.value[idx].current_status = data.status;
-      monitors.value[idx].last_check = data.check;
-    }
-  });
-  socket.on('monitor:created', (monitor) => {
-    monitors.value.push({ ...monitor, current_status: 'pending', last_check: null, uptime_24h: null, avg_response_time: null });
-  });
-  socket.on('monitor:deleted', ({ monitor_id }) => {
-    monitors.value = monitors.value.filter(m => m.id !== monitor_id);
-  });
+  socket = getSocket();
+  socket.on('monitor:status', onStatus);
+  socket.on('monitor:created', fetchMonitors);
+  socket.on('monitor:updated', fetchMonitors);
+  socket.on('monitor:deleted', fetchMonitors);
+  socket.io.on('reconnect', fetchMonitors);
+  void fetchMonitors();
+});
+
+onUnmounted(() => {
+  requestId++;
+  socket?.off('monitor:status', onStatus);
+  socket?.off('monitor:created', fetchMonitors);
+  socket?.off('monitor:updated', fetchMonitors);
+  socket?.off('monitor:deleted', fetchMonitors);
+  socket?.io.off('reconnect', fetchMonitors);
 });
 </script>
 
 <template>
-  <div>
-    <div class="flex items-center justify-between mb-6">
-      <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Dashboard</h1>
-      <router-link to="/monitors/new" class="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 text-sm font-medium">
-        + Add Monitor
+  <div class="mx-auto max-w-[1440px] text-slate-900 dark:text-slate-100">
+    <header class="mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:mb-6">
+      <h1 class="col-start-1 row-start-1 text-3xl font-bold tracking-tight sm:text-4xl">Monitors</h1>
+      <p class="col-span-2 row-start-2 text-sm text-slate-600 dark:text-slate-300 sm:col-span-1">Check availability across your services.</p>
+      <router-link
+        to="/monitors/new"
+        class="col-start-2 row-start-1 inline-flex items-center gap-1.5 rounded-lg bg-teal-800 sm:row-span-2 px-3.5 py-2.5 text-sm font-semibold text-white hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:bg-teal-300 dark:text-teal-950 dark:hover:bg-teal-200"
+      >
+        <span aria-hidden="true">+</span> Add monitor
       </router-link>
-    </div>
+    </header>
 
-    <!-- Summary stats -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-      <div class="bg-white dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-        <div class="text-2xl font-bold text-gray-900 dark:text-white">{{ summary.total }}</div>
-        <div class="text-sm text-gray-500">Total Monitors</div>
-      </div>
-      <div class="bg-white dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-        <div class="text-2xl font-bold text-green-600">{{ summary.up }}</div>
-        <div class="text-sm text-gray-500">Up</div>
-      </div>
-      <div class="bg-white dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-        <div class="text-2xl font-bold text-red-600">{{ summary.down }}</div>
-        <div class="text-sm text-gray-500">Down</div>
-      </div>
-      <div class="bg-white dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-        <div class="text-2xl font-bold text-gray-500">{{ summary.paused }}</div>
-        <div class="text-sm text-gray-500">Paused</div>
-      </div>
+    <div v-if="loading" role="status" class="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+      Loading monitors…
     </div>
-
-    <div v-if="loading" class="text-center py-12 text-gray-500">Loading monitors...</div>
-    <div v-else-if="error" class="text-center py-12 text-red-600">{{ error }}</div>
-    <div v-else-if="monitors.length === 0" class="text-center py-12">
-      <p class="text-gray-500 text-lg mb-4">No monitors yet</p>
-      <router-link to="/monitors/new" class="text-primary-600 hover:text-primary-700 font-medium">Create your first monitor →</router-link>
+    <div v-else-if="error" class="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100">
+      <p role="alert">{{ error }}</p>
+      <button type="button" class="mt-2 font-semibold underline underline-offset-2" @click="retry">Try again</button>
     </div>
-
-    <!-- Desktop: two fixed columns -->
-    <div v-else class="hidden lg:grid grid-cols-2 gap-4 items-start">
-      <div class="space-y-4">
-        <template v-for="group in leftColumn" :key="group.slug">
-          <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-            <button @click="toggleGroup(group.slug)" class="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors text-left">
-              <svg :class="['w-4 h-4 text-gray-400 transition-transform', isCollapsed(group.slug) ? '-rotate-90' : '']" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
-              <div :class="['w-2.5 h-2.5 rounded-full flex-shrink-0', groupStatusColor(groupStatus(group))]"></div>
-              <h2 class="font-semibold text-gray-900 dark:text-white text-sm flex-1">{{ group.name }}</h2>
-              <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400">{{ group.monitors.length }}</span>
-              <span class="text-xs text-green-600">{{ group.monitors.filter(m => m.current_status === 'up').length }} up</span>
-              <span v-if="group.monitors.some(m => m.current_status === 'down')" class="text-xs text-red-600">{{ group.monitors.filter(m => m.current_status === 'down').length }} down</span>
-            </button>
-            <div v-show="!isCollapsed(group.slug)" class="border-t border-gray-100 dark:border-gray-700">
-              <router-link v-for="monitor in group.monitors" :key="monitor.id" :to="`/monitors/${monitor.id}`" class="flex items-center gap-4 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors border-b border-gray-100 dark:border-gray-700 last:border-b-0">
-                <div :class="['w-3 h-3 rounded-full flex-shrink-0', statusColor(monitor.current_status)]"></div>
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <h3 class="font-medium text-gray-900 dark:text-white truncate text-sm">{{ monitor.name }}</h3>
-                    <span class="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 uppercase">{{ monitor.type }}</span>
-                    <template v-if="monitor.tags && monitor.tags.length > 0">
-                      <span v-for="tag in monitor.tags" :key="tag" class="text-xs px-1.5 py-0.5 rounded-full bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300">{{ tag }}</span>
-                    </template>
-                  </div>
-                  <p class="text-xs text-gray-500 truncate">{{ monitor.target }}</p>
-                </div>
-                <div class="flex items-center gap-6 text-sm text-right">
-                  <div>
-                    <div class="text-gray-900 dark:text-white font-medium text-sm">{{ monitor.avg_response_time !== null ? `${monitor.avg_response_time}ms` : '—' }}</div>
-                    <div class="text-xs text-gray-500">Avg Response</div>
-                  </div>
-                  <div>
-                    <div class="font-medium text-sm" :class="monitor.uptime_24h !== null && monitor.uptime_24h < 99 ? 'text-red-600' : 'text-green-600'">{{ monitor.uptime_24h !== null ? `${monitor.uptime_24h}%` : '—' }}</div>
-                    <div class="text-xs text-gray-500">24h Uptime</div>
-                  </div>
-                </div>
-              </router-link>
-            </div>
-          </div>
-        </template>
-      </div>
-      <div class="space-y-4">
-        <template v-for="group in rightColumn" :key="group.slug">
-          <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-            <button @click="toggleGroup(group.slug)" class="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors text-left">
-              <svg :class="['w-4 h-4 text-gray-400 transition-transform', isCollapsed(group.slug) ? '-rotate-90' : '']" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
-              <div :class="['w-2.5 h-2.5 rounded-full flex-shrink-0', groupStatusColor(groupStatus(group))]"></div>
-              <h2 class="font-semibold text-gray-900 dark:text-white text-sm flex-1">{{ group.name }}</h2>
-              <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400">{{ group.monitors.length }}</span>
-              <span class="text-xs text-green-600">{{ group.monitors.filter(m => m.current_status === 'up').length }} up</span>
-              <span v-if="group.monitors.some(m => m.current_status === 'down')" class="text-xs text-red-600">{{ group.monitors.filter(m => m.current_status === 'down').length }} down</span>
-            </button>
-            <div v-show="!isCollapsed(group.slug)" class="border-t border-gray-100 dark:border-gray-700">
-              <router-link v-for="monitor in group.monitors" :key="monitor.id" :to="`/monitors/${monitor.id}`" class="flex items-center gap-4 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors border-b border-gray-100 dark:border-gray-700 last:border-b-0">
-                <div :class="['w-3 h-3 rounded-full flex-shrink-0', statusColor(monitor.current_status)]"></div>
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <h3 class="font-medium text-gray-900 dark:text-white truncate text-sm">{{ monitor.name }}</h3>
-                    <span class="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 uppercase">{{ monitor.type }}</span>
-                    <template v-if="monitor.tags && monitor.tags.length > 0">
-                      <span v-for="tag in monitor.tags" :key="tag" class="text-xs px-1.5 py-0.5 rounded-full bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300">{{ tag }}</span>
-                    </template>
-                  </div>
-                  <p class="text-xs text-gray-500 truncate">{{ monitor.target }}</p>
-                </div>
-                <div class="flex items-center gap-6 text-sm text-right">
-                  <div>
-                    <div class="text-gray-900 dark:text-white font-medium text-sm">{{ monitor.avg_response_time !== null ? `${monitor.avg_response_time}ms` : '—' }}</div>
-                    <div class="text-xs text-gray-500">Avg Response</div>
-                  </div>
-                  <div>
-                    <div class="font-medium text-sm" :class="monitor.uptime_24h !== null && monitor.uptime_24h < 99 ? 'text-red-600' : 'text-green-600'">{{ monitor.uptime_24h !== null ? `${monitor.uptime_24h}%` : '—' }}</div>
-                    <div class="text-xs text-gray-500">24h Uptime</div>
-                  </div>
-                </div>
-              </router-link>
-            </div>
-          </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- Mobile: single column -->
-    <div v-if="!loading && !error && monitors.length > 0" class="lg:hidden space-y-4">
-      <div v-for="group in groupedMonitors" :key="group.slug" class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-        <button @click="toggleGroup(group.slug)" class="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors text-left">
-          <svg :class="['w-4 h-4 text-gray-400 transition-transform', isCollapsed(group.slug) ? '-rotate-90' : '']" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
-          <div :class="['w-2.5 h-2.5 rounded-full flex-shrink-0', groupStatusColor(groupStatus(group))]"></div>
-          <h2 class="font-semibold text-gray-900 dark:text-white text-sm flex-1">{{ group.name }}</h2>
-          <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400">{{ group.monitors.length }}</span>
-          <span class="text-xs text-green-600">{{ group.monitors.filter(m => m.current_status === 'up').length }} up</span>
-          <span v-if="group.monitors.some(m => m.current_status === 'down')" class="text-xs text-red-600">{{ group.monitors.filter(m => m.current_status === 'down').length }} down</span>
+    <template v-else>
+      <section
+        v-if="firstDown"
+        aria-label="Current outages"
+        class="mb-4 flex flex-wrap items-center justify-between sm:mb-5 gap-x-5 gap-y-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm dark:border-rose-900 dark:bg-rose-950/40"
+      >
+        <p class="flex min-w-0 flex-1 basis-56 flex-wrap items-baseline gap-x-3 gap-y-1">
+          <strong class="shrink-0 text-rose-800 dark:text-rose-300">
+            {{ downMonitors.length }} {{ downMonitors.length === 1 ? 'monitor' : 'monitors' }} down
+          </strong>
+          <span class="min-w-0 text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200">
+            {{ outageDescription }}
+          </span>
+        </p>
+        <router-link v-if="downMonitors.length === 1" :to="`/monitors/${firstDown.id}`" class="font-semibold text-teal-800 hover:underline dark:text-teal-300">
+          Inspect failure <span aria-hidden="true">→</span>
+        </router-link>
+        <button v-else type="button" class="font-semibold text-teal-800 hover:underline dark:text-teal-300" @click="showDownMonitors">
+          View down monitors <span aria-hidden="true">→</span>
         </button>
-        <div v-show="!isCollapsed(group.slug)" class="border-t border-gray-100 dark:border-gray-700">
-          <router-link v-for="monitor in group.monitors" :key="monitor.id" :to="`/monitors/${monitor.id}`" class="flex items-center gap-4 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors border-b border-gray-100 dark:border-gray-700 last:border-b-0">
-            <div :class="['w-3 h-3 rounded-full flex-shrink-0', statusColor(monitor.current_status)]"></div>
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2">
-                <h3 class="font-medium text-gray-900 dark:text-white truncate text-sm">{{ monitor.name }}</h3>
-                <span class="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 uppercase">{{ monitor.type }}</span>
-                <template v-if="monitor.tags && monitor.tags.length > 0">
-                  <span v-for="tag in monitor.tags" :key="tag" class="text-xs px-1.5 py-0.5 rounded-full bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300">{{ tag }}</span>
-                </template>
-              </div>
-              <p class="text-xs text-gray-500 truncate">{{ monitor.target }}</p>
-            </div>
-            <div class="hidden sm:flex items-center gap-6 text-sm text-right">
-              <div>
-                <div class="text-gray-900 dark:text-white font-medium text-sm">{{ monitor.avg_response_time !== null ? `${monitor.avg_response_time}ms` : '—' }}</div>
-                <div class="text-xs text-gray-500">Avg Response</div>
-              </div>
-              <div>
-                <div class="font-medium text-sm" :class="monitor.uptime_24h !== null && monitor.uptime_24h < 99 ? 'text-red-600' : 'text-green-600'">{{ monitor.uptime_24h !== null ? `${monitor.uptime_24h}%` : '—' }}</div>
-                <div class="text-xs text-gray-500">24h Uptime</div>
-              </div>
-            </div>
-          </router-link>
+      </section>
+
+      <dl aria-label="Monitor counts" class="mb-4 grid grid-cols-3 gap-2 sm:mb-6 xl:grid-cols-7 xl:gap-3">
+        <div class="col-span-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800 xl:col-span-1 xl:block xl:px-4">
+          <dt class="text-xs font-medium text-slate-600 dark:text-slate-300">Total monitors</dt>
+          <dd class="font-mono text-xl font-semibold sm:text-2xl">{{ monitors.length }}</dd>
         </div>
-      </div>
-    </div>
+        <div v-for="status in statuses" :key="status" class="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 dark:border-slate-700 dark:bg-slate-800 sm:px-4">
+          <dt class="text-xs font-medium text-slate-600 dark:text-slate-300">{{ statusLabels[status] }}</dt>
+          <dd class="mt-0.5 font-mono text-xl font-semibold sm:text-2xl" :class="statusColors[status]">{{ counts[status] }}</dd>
+        </div>
+      </dl>
+
+      <section aria-labelledby="monitor-inventory" class="rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800">
+        <header class="flex flex-wrap items-center justify-between gap-3 px-4 py-4">
+          <h2 id="monitor-inventory" ref="inventoryHeading" tabindex="-1" class="rounded-sm text-lg font-semibold tracking-tight">
+            Monitor inventory
+          </h2>
+          <label v-if="monitors.length" class="w-full sm:w-60">
+            <span class="sr-only">Search monitors</span>
+            <input v-model="search" type="search" placeholder="Search monitors" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm placeholder:text-slate-500 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600 dark:border-slate-600 dark:bg-slate-900 dark:placeholder:text-slate-400 dark:focus:border-teal-400 dark:focus:ring-teal-400" />
+          </label>
+        </header>
+
+        <p v-if="!monitors.length" class="border-t border-slate-100 px-4 py-8 text-center text-sm text-slate-600 dark:border-slate-700 dark:text-slate-300">
+          No monitors yet.
+          <router-link to="/monitors/new" class="font-semibold text-teal-800 hover:underline dark:text-teal-300">Create your first monitor</router-link>
+        </p>
+        <template v-else>
+          <div role="group" aria-label="Filter by status" class="flex flex-wrap gap-1.5 px-4 pb-3">
+            <button
+              v-for="status in ['all', ...statuses] as const"
+              :key="status"
+              type="button"
+              :aria-pressed="filter === status"
+              class="rounded-md border px-2.5 py-1.5 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+              :class="filter === status
+                ? 'border-teal-100 bg-teal-50 text-teal-900 dark:border-teal-800 dark:bg-teal-900/60 dark:text-teal-100'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700'"
+              @click="filter = status"
+            >
+              {{ status === 'all' ? 'All' : statusLabels[status] }}
+            </button>
+          </div>
+
+          <p v-if="!visibleMonitors.length" role="status" class="border-t border-slate-100 px-4 py-8 text-center text-sm text-slate-600 dark:border-slate-700 dark:text-slate-300">
+            No matching monitors.
+          </p>
+          <table v-else class="w-full table-fixed border-separate border-spacing-0 text-left">
+            <caption class="sr-only">Monitor status and 24-hour metrics</caption>
+            <thead class="bg-slate-50 text-xs font-medium text-slate-600 dark:bg-slate-900/60 dark:text-slate-300">
+              <tr>
+                <th scope="col" class="px-3 py-2 font-semibold sm:px-4">Monitor</th>
+                <th scope="col" class="w-[5.25rem] px-1 py-2 font-semibold sm:w-28 sm:px-2">Status</th>
+                <th scope="col" class="hidden w-1/5 px-2 py-2 font-semibold md:table-cell">Group</th>
+                <th scope="col" class="hidden w-28 px-2 py-2 text-right font-semibold md:table-cell">Avg latency</th>
+                <th scope="col" class="w-16 px-2 py-2 text-right font-semibold sm:w-28 sm:px-4">24h uptime</th>
+              </tr>
+            </thead>
+            <tbody>
+              <DashboardMonitorRow
+                v-for="{ monitor, status, group, type } in visibleMonitors"
+                :key="monitor.id"
+                :monitor="monitor"
+                :status="statusLabels[status]"
+                :status-color="statusColors[status]"
+                :group="group"
+                :type="type"
+              />
+            </tbody>
+          </table>
+        </template>
+      </section>
+    </template>
   </div>
 </template>

@@ -303,12 +303,16 @@ Defaults preserve the previous behaviour: one failed check is still enough to re
 
 To run manually: `npm run db:migrate`
 
+### Migration v5 — Heartbeats, maintenance time zones, and retention
+
+The migration records the most recent actual heartbeat from legacy history, adds a time zone to maintenance windows, and creates daily check totals. Existing maintenance windows use UTC. Existing HTTP monitors preserve their previous certificate verification setting.
+
 ## Data Retention
 
 The `checks` table grows continuously. At 60-second intervals:
 - 100 monitors ≈ 144,000 rows/day ≈ ~100MB for 90 days
 
-A data retention service (planned) will auto-prune checks older than a configurable threshold.
+The server archives expired checks in batches at startup and hourly. By default it retains 90 UTC calendar days of raw checks. Set `CHECK_RETENTION_DAYS` to adjust the raw history window. Before pruning, it rolls expired samples into per-monitor daily totals for 365 days of uptime reporting.
 
 ## Backups
 

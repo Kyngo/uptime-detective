@@ -6,6 +6,7 @@
  * stays identical regardless of the entry point.
  */
 import crypto from 'crypto';
+import { z } from 'zod';
 import type {
   CreateMonitorRequest,
   Monitor,
@@ -15,7 +16,7 @@ import type {
   UpdateMonitorRequest,
 } from '@uptime-detective/shared';
 import { getDb } from '../db/connection.js';
-import { startMonitorJob, stopMonitorJob, updateMonitorJob } from './scheduler.js';
+import { MAX_INTERVAL_SECONDS, startMonitorJob, stopMonitorJob, updateMonitorJob } from './scheduler.js';
 import { getIO } from '../socket.js';
 import {
   DEFAULT_FAILURE_THRESHOLD,
@@ -41,8 +42,9 @@ export interface MonitorListFilters {
 }
 
 export function parseMonitorRow(row: any): Monitor {
+  const { last_heartbeat_at: _lastHeartbeatAt, ...monitor } = row;
   return {
-    ...row,
+    ...monitor,
     config: typeof row.config === 'string' ? JSON.parse(row.config) : row.config || {},
     tags: typeof row.tags === 'string' ? JSON.parse(row.tags) : row.tags || [],
     active: Boolean(row.active),
@@ -52,33 +54,62 @@ export function parseMonitorRow(row: any): Monitor {
   };
 }
 
-/** Validate the minimal fields required to create a monitor. Returns an error message or null. */
-export function validateCreateMonitorInput(
-  input: Partial<CreateMonitorRequest>
-): string | null {
-  if (!input.name || !input.type || !input.target) {
-    return 'name, type, and target are required';
-  }
-  if (!VALID_MONITOR_TYPES.includes(input.type)) {
-    return `type must be one of: ${VALID_MONITOR_TYPES.join(', ')}`;
-  }
+const monitorConfig = z.object({
+  method: z.enum(['GET', 'POST', 'HEAD', 'PUT', 'DELETE', 'PATCH']).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.string().optional(),
+  body_match: z.string().max(2048).optional(),
+  accepted_status_codes: z.string().regex(/^\s*[1-5]\d{2}(?:\s*-\s*[1-5]\d{2})?(?:\s*,\s*[1-5]\d{2}(?:\s*-\s*[1-5]\d{2})?)*\s*$/).optional(),
+  follow_redirects: z.boolean().optional(),
+  ignoreTls: z.boolean().optional(),
+  dns_record_type: z.string().optional(),
+  dns_resolver: z.string().optional(),
+  dns_expected_value: z.string().optional(),
+  tls_expiry_warning_days: z.number().int().min(0).max(3650).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+});
 
-  for (const field of ['failure_threshold', 'recovery_threshold'] as const) {
-    const value = input[field];
-    if (value === undefined || value === null) continue;
-    const parsed = Number(value);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_THRESHOLD) {
-      return `${field} must be an integer between 1 and ${MAX_THRESHOLD}`;
-    }
-  }
+const monitorInput = z.object({
+  name: z.string().trim().min(1),
+  type: z.enum(['http', 'icmp', 'dns', 'tls', 'tcp', 'heartbeat']),
+  target: z.string().trim().min(1),
+  interval: z.number().int().min(1).max(MAX_INTERVAL_SECONDS).optional(),
+  timeout: z.number().int().min(1).max(2_147_481_647).optional(),
+  retries: z.number().int().min(0).max(20).optional(),
+  retry_interval: z.number().int().min(0).max(MAX_INTERVAL_SECONDS).optional(),
+  failure_threshold: z.number().int().min(1).max(MAX_THRESHOLD).optional(),
+  recovery_threshold: z.number().int().min(1).max(MAX_THRESHOLD).optional(),
+  config: monitorConfig.optional(),
+  group_id: z.number().int().positive().nullable().optional(),
+  tags: z.array(z.string()).optional(),
+  active: z.boolean().optional(),
+});
+const monitorUpdate = monitorInput.partial();
 
+function validateMonitorInput(input: unknown, partial: boolean): string | null {
+  const validation = (partial ? monitorUpdate : monitorInput).safeParse(input);
+  if (!validation.success) {
+    const issue = validation.error.issues[0];
+    return `${issue.path.join('.') || 'monitor'}: ${issue.message}`;
+  }
+  const groupId = validation.data.group_id;
+  if (groupId != null && !getDb().prepare('SELECT 1 FROM groups WHERE id = ?').get(groupId)) {
+    return 'group_id must identify an existing group';
+  }
   return null;
 }
 
-function emitMonitorEvent(event: 'monitor:created' | 'monitor:updated' | 'monitor:deleted', payload: any): void {
+export function validateCreateMonitorInput(input: unknown): string | null {
+  return validateMonitorInput(input, false);
+}
+
+export function validateUpdateMonitorInput(input: unknown): string | null {
+  return validateMonitorInput(input, true);
+}
+
+function emitMonitorEvent(event: 'monitor:created' | 'monitor:updated' | 'monitor:deleted', monitorId: number): void {
   try {
-    const io = getIO() as any;
-    io.emit(event, payload);
+    getIO().emit(event, { monitor_id: monitorId });
   } catch {
     // Socket.IO may not be initialised (tests, CLI usage) — never fail CRUD.
   }
@@ -206,10 +237,10 @@ export function createMonitor(input: CreateMonitorRequest): Monitor {
     input.name,
     input.type,
     input.target,
-    input.interval || 60,
-    input.timeout || 10000,
-    input.retries || 1,
-    input.retry_interval || 30,
+    input.interval ?? 60,
+    input.timeout ?? 10000,
+    input.retries ?? 1,
+    input.retry_interval ?? 30,
     normalizeThreshold(input.failure_threshold, DEFAULT_FAILURE_THRESHOLD),
     normalizeThreshold(input.recovery_threshold, DEFAULT_RECOVERY_THRESHOLD),
     JSON.stringify(input.config || {}),
@@ -227,7 +258,7 @@ export function createMonitor(input: CreateMonitorRequest): Monitor {
     startMonitorJob(monitor);
   }
 
-  emitMonitorEvent('monitor:created', monitor);
+  emitMonitorEvent('monitor:created', monitor.id);
   return monitor;
 }
 
@@ -236,11 +267,11 @@ export function updateMonitor(id: number, input: UpdateMonitorRequest): Monitor 
   const existing = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any;
   if (!existing) return null;
 
-  const typeChangedToHeartbeat =
-    input.type === 'heartbeat' && existing.type !== 'heartbeat' && !existing.heartbeat_token;
-  const heartbeatToken = typeChangedToHeartbeat
-    ? crypto.randomBytes(16).toString('hex')
-    : existing.heartbeat_token ?? null;
+  const newType = input.type ?? existing.type;
+  const heartbeatToken = newType === 'heartbeat'
+    ? (existing.type === 'heartbeat' && existing.heartbeat_token) || crypto.randomBytes(16).toString('hex')
+    : null;
+  const lastHeartbeat = existing.type === newType ? existing.last_heartbeat_at : null;
 
   db.prepare(`
     UPDATE monitors SET
@@ -258,6 +289,7 @@ export function updateMonitor(id: number, input: UpdateMonitorRequest): Monitor 
       tags = COALESCE(?, tags),
       active = COALESCE(?, active),
       heartbeat_token = ?,
+      last_heartbeat_at = ?,
       updated_at = datetime('now')
     WHERE id = ?
   `).run(
@@ -279,13 +311,14 @@ export function updateMonitor(id: number, input: UpdateMonitorRequest): Monitor 
     input.tags ? JSON.stringify(input.tags) : null,
     input.active !== undefined ? (input.active ? 1 : 0) : null,
     heartbeatToken,
+    lastHeartbeat,
     id
   );
 
   const monitor = parseMonitorRow(db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any);
 
   updateMonitorJob(monitor);
-  emitMonitorEvent('monitor:updated', monitor);
+  emitMonitorEvent('monitor:updated', monitor.id);
 
   return monitor;
 }
@@ -297,7 +330,7 @@ export function deleteMonitor(id: number): boolean {
 
   stopMonitorJob(id);
   db.prepare('DELETE FROM monitors WHERE id = ?').run(id);
-  emitMonitorEvent('monitor:deleted', { monitor_id: id });
+  emitMonitorEvent('monitor:deleted', id);
 
   return true;
 }
@@ -313,7 +346,7 @@ export function setMonitorActive(id: number, active: boolean): Monitor | null {
   const monitor = parseMonitorRow(db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any);
   if (active) startMonitorJob(monitor);
 
-  emitMonitorEvent('monitor:updated', monitor);
+  emitMonitorEvent('monitor:updated', monitor.id);
   return monitor;
 }
 

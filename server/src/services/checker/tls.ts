@@ -61,15 +61,15 @@ export async function performTlsCheck(monitor: Monitor): Promise<CheckResult> {
   });
 }
 
-export async function executeTlsCheck(monitor: Monitor): Promise<void> {
+export async function executeTlsCheck(monitor: Monitor, isCurrent = () => true): Promise<void> {
   let result: CheckResult | null = null;
 
-  for (let attempt = 0; attempt <= monitor.retries; attempt++) {
+  for (let attempt = 0; attempt <= monitor.retries && isCurrent(); attempt++) {
     result = await performTlsCheck(monitor);
     if (result.status === 1 || result.status === 2) break;
-    if (attempt < monitor.retries) await new Promise((r) => setTimeout(r, monitor.retry_interval * 1000));
+    if (attempt < monitor.retries && isCurrent()) await new Promise((r) => setTimeout(r, monitor.retry_interval * 1000));
   }
 
-  if (!result) return;
+  if (!result || !isCurrent()) return;
   processCheckResult(monitor, result);
 }

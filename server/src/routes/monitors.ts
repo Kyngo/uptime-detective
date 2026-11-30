@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { getDb } from '../db/connection.js';
+import { parseTimestamp, sqliteTimestamp } from '../services/timestamps.js';
+import { getDailyCheckTotals } from '../services/check-retention.js';
 import { authMiddleware } from '../middleware/auth.js';
 import {
   createMonitor,
@@ -9,6 +11,7 @@ import {
   setMonitorActive,
   updateMonitor,
   validateCreateMonitorInput,
+  validateUpdateMonitorInput,
 } from '../services/monitor-service.js';
 
 export const monitorsRouter = Router();
@@ -53,7 +56,12 @@ monitorsRouter.post('/monitors', (req, res) => {
 
 // PUT /api/v1/monitors/:id
 monitorsRouter.put('/monitors/:id', (req, res) => {
-  const monitor = updateMonitor(Number(req.params.id), req.body || {});
+  const validationError = validateUpdateMonitorInput(req.body);
+  if (validationError) {
+    res.status(400).json({ error: validationError });
+    return;
+  }
+  const monitor = updateMonitor(Number(req.params.id), req.body);
   if (!monitor) {
     res.status(404).json({ error: 'Monitor not found' });
     return;
@@ -104,42 +112,49 @@ monitorsRouter.get('/monitors/:id/checks', (req, res) => {
     return;
   }
 
-  let query = 'SELECT * FROM checks WHERE monitor_id = ?';
-  const params: any[] = [id];
-
-  if (from) {
-    query += ' AND created_at >= ?';
-    params.push(from);
+  const filters = ['monitor_id = ?'];
+  const params: (number | string)[] = [id];
+  for (const [key, value, comparison] of [['from', from, '>='], ['to', to, '<=']] as const) {
+    if (value === undefined) continue;
+    const time = typeof value === 'string' ? parseTimestamp(value) : NaN;
+    if (!Number.isFinite(time)) {
+      res.status(400).json({ error: `${key} must be a valid timestamp` });
+      return;
+    }
+    filters.push(`created_at ${comparison} ?`);
+    const wholeSecond = key === 'from' ? Math.ceil(time / 1000) * 1000 : time;
+    params.push(sqliteTimestamp(wholeSecond));
   }
-  if (to) {
-    query += ' AND created_at <= ?';
-    params.push(to);
+
+  const lim = limit === undefined ? 100 : Number(limit);
+  const off = offset === undefined ? 0 : Number(offset);
+  if (!Number.isSafeInteger(lim) || lim < 1 || lim > 1000 || !Number.isSafeInteger(off) || off < 0) {
+    res.status(400).json({ error: 'limit must be 1–1000 and offset must be a nonnegative integer' });
+    return;
   }
 
-  query += ' ORDER BY created_at DESC';
+  const where = filters.join(' AND ');
+  const checks = db.prepare(`
+    SELECT * FROM checks WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
+  `).all(...params, lim, off) as Array<{ created_at: string }>;
+  const { total } = db.prepare(`SELECT COUNT(*) as total FROM checks WHERE ${where}`)
+    .get(...params) as { total: number };
 
-  const lim = Math.min(Number(limit) || 100, 1000);
-  const off = Number(offset) || 0;
-  query += ` LIMIT ? OFFSET ?`;
-  params.push(lim, off);
-
-  const checks = db.prepare(query).all(...params);
-
-  // Get total count for pagination
-  let countQuery = 'SELECT COUNT(*) as total FROM checks WHERE monitor_id = ?';
-  const countParams: any[] = [id];
-  if (from) { countQuery += ' AND created_at >= ?'; countParams.push(from); }
-  if (to) { countQuery += ' AND created_at <= ?'; countParams.push(to); }
-  const { total } = db.prepare(countQuery).get(...countParams) as { total: number };
-
-  res.json({ checks, total, limit: lim, offset: off });
+  res.json({
+    checks: checks.map(check => ({ ...check, created_at: new Date(parseTimestamp(check.created_at)).toISOString() })),
+    total, limit: lim, offset: off,
+  });
 });
 
 // GET /api/v1/monitors/:id/uptime — uptime calculation
 monitorsRouter.get('/monitors/:id/uptime', (req, res) => {
   const db = getDb();
   const id = Number(req.params.id);
-  const days = Number(req.query.days) || 30;
+  const days = req.query.days === undefined ? 30 : Number(req.query.days);
+  if (!Number.isSafeInteger(days) || days < 1 || days > 365) {
+    res.status(400).json({ error: 'days must be an integer between 1 and 365' });
+    return;
+  }
 
   const exists = db.prepare('SELECT id FROM monitors WHERE id = ?').get(id);
   if (!exists) {
@@ -147,23 +162,16 @@ monitorsRouter.get('/monitors/:id/uptime', (req, res) => {
     return;
   }
 
-  const row = db.prepare(`
-    SELECT
-      COUNT(*) as total_checks,
-      SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END) as successful_checks
-    FROM checks
-    WHERE monitor_id = ? AND created_at >= datetime('now', ? || ' days')
-  `).get(id, -days) as { total_checks: number; successful_checks: number };
-
-  const uptime = row.total_checks > 0
-    ? Math.round((row.successful_checks / row.total_checks) * 10000) / 100
-    : 100;
+  const totals = getDailyCheckTotals(id, days);
+  const totalChecks = totals.reduce((sum, day) => sum + day.total, 0);
+  const successfulChecks = totals.reduce((sum, day) => sum + day.successful, 0);
+  const uptime = totalChecks ? Math.round(successfulChecks / totalChecks * 10000) / 100 : null;
 
   res.json({
     monitor_id: id,
     period_days: days,
     uptime_percentage: uptime,
-    total_checks: row.total_checks,
-    successful_checks: row.successful_checks,
+    total_checks: totalChecks,
+    successful_checks: successfulChecks,
   });
 });

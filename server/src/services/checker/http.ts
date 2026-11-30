@@ -1,9 +1,9 @@
-import { lookup } from 'dns/promises';
-import { fetch as undiciFetch, Agent } from 'undici';
-import type { Monitor, Check, CheckStatus, MonitorStatus } from '@uptime-detective/shared';
-import { getDb } from '../../db/connection.js';
-import { getIO } from '../../socket.js';
-import { dispatchNotifications, type NotificationPayload } from '../notifiers/dispatcher.js';
+import { lookup } from 'node:dns';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { performance } from 'node:perf_hooks';
+import { Worker } from 'node:worker_threads';
+import { fetch as undiciFetch, Agent, buildConnector } from 'undici';
+import type { Monitor, CheckStatus } from '@uptime-detective/shared';
 import { processCheckResult } from './shared.js';
 
 export interface CheckResult {
@@ -13,206 +13,191 @@ export interface CheckResult {
   message: string | null;
 }
 
-/**
- * Check if an IP address is in a private/reserved range (SSRF protection).
- */
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+const nonPublic = new BlockList();
+for (const [address, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+  ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+] as const) nonPublic.addSubnet(address, prefix, 'ipv4');
+
+for (const [address, prefix] of [
+  ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20],
+] as const) nonPublic.addSubnet(address, prefix, 'ipv6');
+
+const globalIpv6 = new BlockList();
+globalIpv6.addSubnet('2000::', 3, 'ipv6');
+
 export function isPrivateIp(ip: string): boolean {
-  // IPv4 private/reserved ranges
-  const parts = ip.split('.').map(Number);
-  if (parts.length === 4) {
-    // 10.0.0.0/8
-    if (parts[0] === 10) return true;
-    // 172.16.0.0/12
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    // 192.168.0.0/16
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    // 127.0.0.0/8 (loopback)
-    if (parts[0] === 127) return true;
-    // 169.254.0.0/16 (link-local / cloud metadata)
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    // 0.0.0.0/8
-    if (parts[0] === 0) return true;
-  }
-  // IPv6 loopback and link-local
-  if (ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc00:') || ip.startsWith('fd')) return true;
-  return false;
+  const family = isIP(ip);
+  if (family === 4) return nonPublic.check(ip, 'ipv4');
+  return family !== 6 || !globalIpv6.check(ip, 'ipv6') || nonPublic.check(ip, 'ipv6');
 }
 
-/**
- * Validate the URL scheme and resolve DNS to block SSRF against private networks.
- * Can be disabled via ALLOW_PRIVATE_IPS=true for self-hosted instances
- * that need to monitor internal services.
- */
-async function validateTarget(target: string): Promise<{ valid: boolean; error?: string }> {
-  let url: URL;
-  try {
-    url = new URL(target);
-  } catch {
-    return { valid: false, error: 'Invalid URL' };
+class BlockedTargetError extends Error {
+  constructor() {
+    super('Blocked: target resolves to a private IP. Set ALLOW_PRIVATE_IPS=true to monitor internal services.');
   }
+}
 
-  // Only allow http and https schemes
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return { valid: false, error: `Blocked scheme: ${url.protocol}` };
-  }
-
-  // Skip private IP check if explicitly allowed (self-hosted monitoring)
-  if (process.env.ALLOW_PRIVATE_IPS === 'true') {
-    return { valid: true };
-  }
-
-  // Resolve the hostname and check the IP
-  try {
-    const { address } = await lookup(url.hostname);
-    if (isPrivateIp(address)) {
-      return { valid: false, error: `Blocked: target resolves to private IP (${address}). Set ALLOW_PRIVATE_IPS=true to monitor internal services.` };
+const publicLookup: LookupFunction = (hostname, options, callback) => {
+  lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) {
+      callback(error, '');
+    } else if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
+      callback(new BlockedTargetError(), '');
+    } else if (options.all) {
+      callback(null, addresses);
+    } else {
+      callback(null, addresses[0].address, addresses[0].family);
     }
-  } catch (err: any) {
-    return { valid: false, error: `DNS resolution failed: ${err.message}` };
-  }
+  });
+};
 
-  return { valid: true };
+function createDispatcher(ignoreTls: boolean, allowPrivate: boolean): Agent {
+  const connect = buildConnector({
+    rejectUnauthorized: !ignoreTls,
+    lookup: allowPrivate ? undefined : publicLookup,
+  });
+  return new Agent({
+    maxResponseSize: MAX_RESPONSE_BYTES,
+    connect(options, callback) {
+      // IP literals bypass DNS. Apply the policy before every new connection.
+      const hostname = options.hostname.replace(/^\[|\]$/g, '');
+      if (!allowPrivate && isIP(hostname) && isPrivateIp(hostname)) {
+        callback(new BlockedTargetError(), null);
+        return;
+      }
+      connect(options, callback);
+    },
+  });
+}
+
+async function readBody(body: Awaited<ReturnType<typeof undiciFetch>>['body']): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > MAX_RESPONSE_BYTES) throw new Error('Response body exceeds 1 MiB');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function testBody(pattern: string, body: string, signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    // Keep regex evaluation off the scheduler thread and under the same deadline.
+    const worker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      parentPort.postMessage(new RegExp(workerData.pattern).test(workerData.body));
+    `, { eval: true, workerData: { pattern, body } });
+    const abort = () => {
+      void worker.terminate();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => {
+      signal.removeEventListener('abort', abort);
+      reject(new Error('Body matcher exited without a result'));
+    });
+  });
 }
 
 export async function performHttpCheck(monitor: Monitor): Promise<CheckResult> {
   const config = monitor.config || {};
-  const method = config.method || 'GET';
-  const acceptedCodes = parseAcceptedStatusCodes(config.accepted_status_codes || '200-299');
-  const headers: Record<string, string> = config.headers || {};
-  const followRedirects = config.follow_redirects !== false;
-  const ignoreTls = config.ignoreTls !== false; // Default: true (ignore invalid certs)
+  const start = performance.now();
+  const result = (status: CheckStatus, status_code: number | null, message: string | null,
+    response_time = Math.round(performance.now() - start)): CheckResult => ({ status, response_time, status_code, message });
 
-  // SSRF protection: validate target before making request
-  const validation = await validateTarget(monitor.target);
-  if (!validation.valid) {
-    return { status: 0, response_time: 0, status_code: null, message: validation.error || 'Blocked by SSRF protection' };
+  let target: URL;
+  try {
+    target = new URL(monitor.target);
+  } catch {
+    return result(0, null, 'Invalid URL');
+  }
+  if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+    return result(0, null, `Blocked scheme: ${target.protocol}`);
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), monitor.timeout);
+  const method = config.method || 'GET';
+  const headers = { ...config.headers };
+  const body = ['POST', 'PUT', 'PATCH'].includes(method) ? config.body : undefined;
+  if (body && !Object.keys(headers).some(name => name.toLowerCase() === 'content-type')) {
+    headers['Content-Type'] = 'application/json';
+  }
 
-  // Create a dispatcher that optionally ignores TLS errors
-  const dispatcher = new Agent({
-    connect: { rejectUnauthorized: !ignoreTls },
-  });
-
-  const startTime = Date.now();
-
+  const signal = AbortSignal.timeout(monitor.timeout);
+  const dispatcher = createDispatcher(config.ignoreTls === true, process.env.ALLOW_PRIVATE_IPS === 'true');
   try {
-    const fetchOptions: any = {
-      method,
-      headers,
-      signal: controller.signal,
-      redirect: followRedirects ? 'follow' : 'manual',
-      dispatcher,
-    };
+    const response = await undiciFetch(target.href, {
+      method, headers, body, signal, dispatcher,
+      redirect: config.follow_redirects === false ? 'manual' : 'follow',
+    });
 
-    if (config.body && ['POST', 'PUT', 'PATCH'].includes(method)) {
-      fetchOptions.body = config.body;
-      if (!headers['Content-Type'] && !headers['content-type']) {
-        headers['Content-Type'] = 'application/json';
-      }
+    const responseTime = Math.round(performance.now() - start);
+    if (!acceptsStatus(response.status, config.accepted_status_codes || '200-299')) {
+      return result(0, response.status, `Unexpected status code: ${response.status}`, responseTime);
     }
 
-    const response = await undiciFetch(monitor.target, fetchOptions);
-    const responseTime = Date.now() - startTime;
-
-    clearTimeout(timeout);
-
-    // Check status code
-    if (!acceptedCodes.includes(response.status)) {
-      return {
-        status: 0, // DOWN
-        response_time: responseTime,
-        status_code: response.status,
-        message: `Unexpected status code: ${response.status}`,
-      };
-    }
-
-    // Check body match regex if configured
     if (config.body_match) {
-      const body = await response.text();
-      const regex = new RegExp(config.body_match);
-      if (!regex.test(body)) {
-        return {
-          status: 0, // DOWN
-          response_time: responseTime,
-          status_code: response.status,
-          message: `Body does not match pattern: ${config.body_match}`,
-        };
-      }
+      const matches = await testBody(config.body_match, await readBody(response.body), signal);
+      if (!matches) return result(0, response.status, `Body does not match pattern: ${config.body_match}`, responseTime);
     }
 
-    return {
-      status: 1, // UP
-      response_time: responseTime,
-      status_code: response.status,
-      message: null,
-    };
-  } catch (err: any) {
-    clearTimeout(timeout);
-    const responseTime = Date.now() - startTime;
-
-    if (err.name === 'AbortError') {
-      return {
-        status: 0,
-        response_time: responseTime,
-        status_code: null,
-        message: `Timeout after ${monitor.timeout}ms`,
-      };
+    return result(1, response.status, null, responseTime);
+  } catch (err) {
+    if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return result(0, null, `Timeout after ${monitor.timeout}ms`);
     }
-
-    return {
-      status: 0,
-      response_time: responseTime,
-      status_code: null,
-      message: err.message || 'Connection failed',
-    };
+    const cause = err instanceof Error ? err.cause : undefined;
+    const message = cause instanceof Error ? cause.message : err instanceof Error ? err.message : 'Connection failed';
+    return result(0, null, message);
   } finally {
-    dispatcher.close();
+    await dispatcher.destroy();
   }
 }
 
 /**
  * Execute a check with retries, persist result, handle status transitions.
  */
-export async function executeCheck(monitor: Monitor): Promise<void> {
+export async function executeCheck(monitor: Monitor, isCurrent = () => true): Promise<void> {
   let result: CheckResult | null = null;
 
   // Try with retries
-  for (let attempt = 0; attempt <= monitor.retries; attempt++) {
+  for (let attempt = 0; attempt <= monitor.retries && isCurrent(); attempt++) {
     result = await performHttpCheck(monitor);
 
     if (result.status === 1) break; // Success, no need to retry
 
-    if (attempt < monitor.retries) {
+    if (attempt < monitor.retries && isCurrent()) {
       // Wait before retry
       await sleep(monitor.retry_interval * 1000);
     }
   }
 
-  if (!result) return;
+  if (!result || !isCurrent()) return;
 
   // Persist, detect transitions, emit
   processCheckResult(monitor, result);
 }
 
-function parseAcceptedStatusCodes(spec: string): number[] {
-  const codes: number[] = [];
-  const parts = spec.split(',').map((s) => s.trim());
-
-  for (const part of parts) {
-    if (part.includes('-')) {
-      const [start, end] = part.split('-').map(Number);
-      for (let i = start; i <= end; i++) {
-        codes.push(i);
-      }
-    } else {
-      codes.push(Number(part));
-    }
-  }
-
-  return codes;
+function acceptsStatus(status: number, spec: string): boolean {
+  return spec.split(',').some(part => {
+    const [start, end = start] = part.split('-').map(Number);
+    return status >= start && status <= (end ?? start);
+  });
 }
 
 function sleep(ms: number): Promise<void> {

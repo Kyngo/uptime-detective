@@ -1,131 +1,97 @@
-import cron, { type ScheduledTask } from 'node-cron';
 import type { Monitor } from '@uptime-detective/shared';
 import { getDb } from '../db/connection.js';
 import { executeCheck } from './checker/index.js';
 
-// Map of monitor ID → cron task
-const jobs = new Map<number, ScheduledTask>();
+export const MAX_INTERVAL_SECONDS = Math.floor(2_147_483_647 / 1000);
 
-/**
- * Convert interval in seconds to a cron expression.
- * node-cron supports seconds syntax for sub-minute intervals.
- * 
- * For intervals that don't map cleanly to cron (e.g. 90s, 45m),
- * we use the closest valid cron schedule.
- */
-function intervalToCron(seconds: number): string {
-  if (seconds < 60) {
-    // Run every N seconds (works for divisors of 60: 20, 30, etc.)
-    return `*/${seconds} * * * * *`;
-  }
+type MonitorJob = { timer?: ReturnType<typeof setInterval> };
+const jobs = new Map<number, MonitorJob>();
+const inFlight = new Map<number, Promise<void>>();
 
-  if (seconds < 3600) {
-    const minutes = Math.round(seconds / 60);
-    return `0 */${minutes} * * * *`;
-  }
+function runCheck(id: number, job: MonitorJob, includePaused: boolean): Promise<void> | undefined {
+  const isCurrent = () => jobs.get(id) === job;
+  if (!isCurrent() || inFlight.has(id)) return;
 
-  const hours = Math.round(seconds / 3600);
-  return `0 0 */${hours} * * *`;
+  const check = Promise.resolve().then(async () => {
+    if (!isCurrent()) return;
+    const row = getDb().prepare('SELECT * FROM monitors WHERE id = ? AND (active = 1 OR ? = 1)')
+      .get(id, Number(includePaused)) as Parameters<typeof readMonitor>[0] | undefined;
+    if (row) await executeCheck(readMonitor(row), isCurrent);
+  }).finally(() => inFlight.delete(id));
+  inFlight.set(id, check);
+  return check;
 }
 
-/**
- * Start a monitoring job for a single monitor.
- */
+function readMonitor(row: Omit<Monitor, 'config' | 'tags' | 'active'> & {
+  config: string;
+  tags: string;
+  active: number;
+}): Monitor {
+  return { ...row, config: JSON.parse(row.config), tags: JSON.parse(row.tags), active: Boolean(row.active) };
+}
+
 export function startMonitorJob(monitor: Monitor): void {
-  // Stop existing job if present
-  stopMonitorJob(monitor.id);
+  const { id, active, interval } = monitor;
+  stopMonitorJob(id);
+  if (!active) return;
 
-  if (!monitor.active) return;
+  if (!Number.isInteger(interval) || interval < 1 || interval > MAX_INTERVAL_SECONDS) {
+    console.error(`[scheduler] Invalid interval for monitor ${id}: ${interval}`);
+    return;
+  }
 
-  const cronExpr = intervalToCron(monitor.interval);
-  
-  const task = cron.schedule(cronExpr, async () => {
-    try {
-      // Re-fetch monitor from DB to get latest config
-      const db = getDb();
-      const current = db
-        .prepare('SELECT * FROM monitors WHERE id = ? AND active = 1')
-        .get(monitor.id) as any;
-
-      if (!current) {
-        stopMonitorJob(monitor.id);
-        return;
-      }
-
-      // Parse JSON fields
-      const mon: Monitor = {
-        ...current,
-        config: typeof current.config === 'string' ? JSON.parse(current.config) : current.config,
-        tags: typeof current.tags === 'string' ? JSON.parse(current.tags) : current.tags,
-        active: Boolean(current.active),
-      };
-
-      await executeCheck(mon);
-    } catch (err) {
-      console.error(`[scheduler] Error checking monitor ${monitor.id}:`, err);
-    }
-  });
-
-  jobs.set(monitor.id, task);
-  console.log(`[scheduler] Started job for monitor ${monitor.id} (${monitor.name}) every ${monitor.interval}s`);
+  const job: MonitorJob = {};
+  job.timer = setInterval(() => {
+    runCheck(id, job, false)?.catch(err => {
+      console.error(`[scheduler] Error checking monitor ${id}:`, err);
+    });
+  }, interval * 1000);
+  job.timer.unref();
+  jobs.set(id, job);
 }
 
-/**
- * Stop a monitoring job.
- */
+export async function restartMonitorJob(monitor: Monitor): Promise<boolean> {
+  startMonitorJob(monitor);
+  const job = jobs.get(monitor.id) ?? {};
+  jobs.set(monitor.id, job);
+  try {
+    // A previous check may still be finishing after the old job was invalidated.
+    await inFlight.get(monitor.id)?.catch(() => {});
+    const check = runCheck(monitor.id, job, true);
+    if (!check) return false;
+    await check;
+    return jobs.get(monitor.id) === job;
+  } finally {
+    if (!job.timer && jobs.get(monitor.id) === job) stopMonitorJob(monitor.id);
+  }
+}
+
 export function stopMonitorJob(monitorId: number): void {
-  const task = jobs.get(monitorId);
-  if (task) {
-    task.stop();
-    jobs.delete(monitorId);
-    console.log(`[scheduler] Stopped job for monitor ${monitorId}`);
-  }
+  const job = jobs.get(monitorId);
+  if (job?.timer) clearInterval(job.timer);
+  jobs.delete(monitorId);
 }
 
-/**
- * Update a monitor's job (stop + restart with new config).
- */
 export function updateMonitorJob(monitor: Monitor): void {
-  stopMonitorJob(monitor.id);
-  if (monitor.active) {
-    startMonitorJob(monitor);
-  }
+  startMonitorJob(monitor);
 }
 
-/**
- * Start all active monitors on server boot.
- */
 export function startAllMonitors(): void {
-  const db = getDb();
-  const monitors = db.prepare('SELECT * FROM monitors WHERE active = 1').all() as any[];
-
-  console.log(`[scheduler] Starting ${monitors.length} active monitor(s)...`);
-
-  for (const row of monitors) {
-    const monitor: Monitor = {
-      ...row,
-      config: typeof row.config === 'string' ? JSON.parse(row.config) : row.config,
-      tags: typeof row.tags === 'string' ? JSON.parse(row.tags) : row.tags,
-      active: Boolean(row.active),
-    };
-    startMonitorJob(monitor);
+  const rows = getDb().prepare('SELECT * FROM monitors WHERE active = 1')
+    .all() as Parameters<typeof readMonitor>[0][];
+  for (const row of rows) {
+    try {
+      startMonitorJob(readMonitor(row));
+    } catch (err) {
+      console.error(`[scheduler] Invalid configuration for monitor ${row.id}:`, err);
+    }
   }
 }
 
-/**
- * Stop all monitoring jobs (for graceful shutdown).
- */
 export function stopAllMonitors(): void {
-  for (const [id, task] of jobs) {
-    task.stop();
-  }
-  jobs.clear();
-  console.log('[scheduler] All monitor jobs stopped');
+  for (const id of jobs.keys()) stopMonitorJob(id);
 }
 
-/**
- * Get the count of currently running jobs.
- */
 export function getRunningJobCount(): number {
-  return jobs.size;
+  return [...jobs.values()].filter(job => job.timer).length;
 }

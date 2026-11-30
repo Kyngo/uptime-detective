@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { nextTick, ref } from 'vue';
+import { useRoute } from 'vue-router';
 
 defineProps<{ isDark: boolean }>();
 const emit = defineEmits<{
@@ -9,89 +9,153 @@ const emit = defineEmits<{
 }>();
 
 const route = useRoute();
-const router = useRouter();
 const mobileOpen = ref(false);
+const menuButton = ref<HTMLButtonElement | null>(null);
+const sidebar = ref<HTMLElement | null>(null);
 
-const navItems = [
-  { path: '/', label: 'Dashboard', icon: '📊' },
-  { path: '/monitors/new', label: 'Add Monitor', icon: '➕' },
-  { path: '/groups', label: 'Groups', icon: '📁' },
-  { path: '/status-pages', label: 'Status Pages', icon: '🌐' },
-  { path: '/notifications', label: 'Notifications', icon: '🔔' },
-  { path: '/telegram', label: 'Telegram Bot', icon: '✈️' },
-  { path: '/maintenance', label: 'Maintenance', icon: '🔧' },
-  { path: '/settings', label: 'Settings', icon: '⚙️' },
+const sections = [
+  {
+    label: 'Monitoring',
+    items: [
+      { path: '/', label: 'Monitors', icon: '▦' },
+      { path: '/monitors/new', label: 'Add monitor', icon: '+' },
+      { path: '/groups', label: 'Groups', icon: '▤' },
+      { path: '/maintenance', label: 'Maintenance', icon: '◷' },
+    ],
+  },
+  {
+    label: 'Communication',
+    items: [
+      { path: '/status-pages', label: 'Status pages', icon: '◉' },
+      { path: '/notifications', label: 'Notifications', icon: '◇' },
+      { path: '/telegram', label: 'Telegram bot', icon: '↗' },
+    ],
+  },
+  {
+    label: 'Instance',
+    items: [{ path: '/settings', label: 'Settings', icon: '⚙' }],
+  },
 ];
 
-function navigate(path: string) {
-  router.push(path);
-  mobileOpen.value = false;
+function isCurrent(path: string): boolean {
+  return route.path === path || (
+    path === '/' && (route.name === 'monitor-detail' || route.name === 'monitor-edit')
+  );
 }
 
-// Expose mobileOpen toggle for parent
-defineExpose({ toggleMobile: () => { mobileOpen.value = !mobileOpen.value; } });
+async function openMenu() {
+  mobileOpen.value = true;
+  await nextTick();
+  sidebar.value?.querySelector<HTMLElement>('nav a[aria-current]')?.focus();
+}
+
+function closeMenu() {
+  if (!mobileOpen.value) return;
+  mobileOpen.value = false;
+  menuButton.value?.focus();
+}
 </script>
 
 <template>
-  <!-- Mobile overlay -->
-  <div v-if="mobileOpen" class="fixed inset-0 bg-black/50 z-40 lg:hidden" @click="mobileOpen = false"></div>
+  <div v-if="mobileOpen" class="fixed inset-0 z-40 bg-black/50 lg:hidden" @click="closeMenu"></div>
 
-  <!-- Mobile top bar -->
-  <div class="lg:hidden fixed top-0 left-0 right-0 z-30 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center px-4 h-14">
-    <button @click="mobileOpen = true" class="p-2 -ml-2 text-gray-700 dark:text-gray-300">
-      <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" /></svg>
+  <div class="fixed inset-x-0 top-0 z-30 flex h-14 items-center gap-3 border-b border-slate-200 bg-white px-4 dark:border-slate-700 dark:bg-slate-800 lg:hidden">
+    <button
+      ref="menuButton"
+      type="button"
+      aria-label="Open navigation"
+      aria-controls="app-sidebar"
+      :aria-expanded="mobileOpen"
+      class="-ml-1 px-2 py-1 text-xl text-slate-700 dark:text-slate-200"
+      @click="openMenu"
+    >
+      <span aria-hidden="true">☰</span>
     </button>
-    <router-link to="/" class="flex items-center gap-2 ml-2">
-      <span class="text-xl">🔍</span>
-      <span class="font-bold text-gray-900 dark:text-white">Uptime Detective</span>
+    <router-link to="/" class="flex items-center gap-2 font-bold tracking-tight text-slate-900 dark:text-white">
+      <span aria-hidden="true" class="brand-mark h-7 w-7"></span>
+      Uptime Detective
     </router-link>
   </div>
 
-  <!-- Sidebar -->
-  <aside :class="[
-    'fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 flex flex-col transform transition-transform duration-200 ease-in-out',
-    mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-  ]">
-    <!-- Logo -->
-    <div class="p-4 border-b border-gray-200 dark:border-gray-700">
-      <router-link to="/" class="flex items-center gap-2" @click="mobileOpen = false">
-        <span class="text-2xl">🔍</span>
-        <h1 class="text-lg font-bold text-gray-900 dark:text-white">Uptime Detective</h1>
+  <aside
+    id="app-sidebar"
+    ref="sidebar"
+    :class="[
+      'fixed inset-y-0 left-0 z-50 flex w-56 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 dark:border-slate-700 dark:bg-slate-800 lg:static lg:w-52',
+      mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full lg:visible lg:translate-x-0',
+    ]"
+    @keydown.esc="closeMenu"
+  >
+    <div class="flex items-center justify-between gap-2 px-5 py-6">
+      <router-link to="/" class="flex items-center gap-2.5 font-bold leading-tight tracking-tight text-slate-900 dark:text-white" @click="closeMenu">
+        <span aria-hidden="true" class="brand-mark h-9 w-9"></span>
+        <span>Uptime<br />Detective</span>
       </router-link>
+      <button type="button" aria-label="Close navigation" class="rounded-md px-2 py-1 text-xl leading-none text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-700 lg:hidden" @click="closeMenu">
+        <span aria-hidden="true">×</span>
+      </button>
     </div>
 
-    <!-- Navigation -->
-    <nav class="flex-1 p-4 space-y-1 overflow-y-auto">
-      <a
-        v-for="item in navItems"
-        :key="item.path"
-        @click="navigate(item.path)"
-        class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer"
-        :class="route.path === item.path
-          ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300'
-          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'"
-      >
-        <span>{{ item.icon }}</span>
-        <span>{{ item.label }}</span>
-      </a>
+    <nav aria-label="Main navigation" class="flex-1 space-y-5 overflow-y-auto px-3 pb-4 pt-2">
+      <div v-for="section in sections" :key="section.label">
+        <p class="mb-1.5 px-2.5 text-xs font-semibold text-slate-600 dark:text-slate-300">{{ section.label }}</p>
+        <ul class="space-y-0.5">
+          <li v-for="item in section.items" :key="item.path">
+            <router-link
+              :to="item.path"
+              :aria-current="route.path === item.path ? 'page' : isCurrent(item.path) ? 'location' : undefined"
+              class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm"
+              :class="isCurrent(item.path)
+                ? 'bg-teal-50 font-semibold text-teal-900 dark:bg-teal-900/60 dark:text-teal-100'
+                : 'font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-700'"
+              @click="closeMenu"
+            >
+              <span aria-hidden="true" class="w-4 shrink-0 text-center">{{ item.icon }}</span>
+              {{ item.label }}
+            </router-link>
+          </li>
+        </ul>
+      </div>
     </nav>
 
-    <!-- Footer -->
-    <div class="p-4 border-t border-gray-200 dark:border-gray-700 space-y-2">
-      <button
-        @click="emit('toggle-theme')"
-        class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-      >
-        <span>{{ isDark ? '☀️' : '🌙' }}</span>
-        <span>{{ isDark ? 'Light Mode' : 'Dark Mode' }}</span>
+    <div class="space-y-1 border-t border-slate-200 p-3 dark:border-slate-700">
+      <button type="button" class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-700" @click="emit('toggle-theme')">
+        <span aria-hidden="true" class="w-4 text-center">{{ isDark ? '☀' : '☾' }}</span>
+        {{ isDark ? 'Light mode' : 'Dark mode' }}
       </button>
-      <button
-        @click="emit('logout')"
-        class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-      >
-        <span>🚪</span>
-        <span>Logout</span>
+      <button type="button" class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40" @click="emit('logout')">
+        <span aria-hidden="true" class="w-4 text-center">→</span>
+        Log out
       </button>
     </div>
   </aside>
 </template>
+
+<style scoped>
+.brand-mark {
+  @apply relative inline-block shrink-0 rounded-lg bg-teal-800 text-white dark:bg-teal-300 dark:text-teal-950;
+}
+
+.brand-mark::before {
+  content: '';
+  position: absolute;
+  inset: 28% auto auto 28%;
+  width: 37%;
+  height: 37%;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.brand-mark::after {
+  content: '';
+  position: absolute;
+  top: 61%;
+  left: 58%;
+  width: 24%;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: rotate(45deg);
+  transform-origin: left center;
+}
+</style>

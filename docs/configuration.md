@@ -21,6 +21,7 @@ cp .env.example .env
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DB_PATH` | `./data/uptime-detective.db` | Path to SQLite database file |
+| `CHECK_RETENTION_DAYS` | `90` | Raw check history to retain, in UTC calendar days (2–365). Daily totals are retained for 365 days. |
 
 The directory is created automatically if it doesn't exist. Relative paths resolve from the project root (not CWD).
 
@@ -30,6 +31,7 @@ The directory is created automatically if it doesn't exist. Relative paths resol
 |----------|---------|-------------|
 | `JWT_SECRET` | `change-me-to-a-random-string` | JWT signing secret |
 | `SESSION_EXPIRY` | `7d` | JWT token expiry (e.g. `1h`, `7d`, `30d`) |
+| `SETUP_TOKEN` | Generated at startup | Code required to complete first-run setup. For an unconfigured database, the server prints its generated code in the startup logs. |
 
 **Production requirement:** The server refuses to start in `NODE_ENV=production` with a known-insecure `JWT_SECRET`. Generate a strong one:
 
@@ -43,7 +45,7 @@ openssl rand -base64 32
 |----------|---------|-------------|
 | `ALLOW_PRIVATE_IPS` | `false` | Allow checking private/internal IPs (192.168.x, 10.x, 172.16.x) from HTTP monitors and from the bot's `/ping` command |
 
-When unset (default) or `false`, HTTP checks and bot `/ping` targets that resolve to loopback, private, link-local or cloud-metadata addresses are refused (SSRF protection). Set `ALLOW_PRIVATE_IPS=true` for self-hosted instances that monitor internal services (the sample `.env.example` enables it).
+When unset (default) or `false`, HTTP checks and bot `/ping` targets that resolve to loopback, private, link-local or cloud-metadata addresses are refused (SSRF protection). Set `ALLOW_PRIVATE_IPS=true` for self-hosted instances that monitor internal services. HTTP checks apply the address policy to their outbound connections, including redirects.
 
 ### Email (SMTP)
 

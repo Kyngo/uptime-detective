@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
+import { disconnectSocket } from '../composables/useSocket.js';
 import { useApi } from '../composables/useApi.js';
 
 export const useAuthStore = defineStore('auth', () => {
@@ -31,6 +32,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = null;
     user.value = null;
     localStorage.removeItem('token');
+    disconnectSocket();
   }
 
   async function fetchUser(): Promise<void> {

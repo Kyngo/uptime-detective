@@ -245,6 +245,34 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 5,
+    name: 'heartbeat_state_and_check_retention',
+    sql: `
+      ALTER TABLE monitors ADD COLUMN last_heartbeat_at INTEGER;
+      ALTER TABLE maintenance_windows ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';
+
+      UPDATE monitors
+      SET last_heartbeat_at = (
+        SELECT unixepoch(MAX(created_at)) * 1000 FROM checks
+        WHERE monitor_id = monitors.id AND status = 1 AND message = 'Heartbeat received'
+      )
+      WHERE type = 'heartbeat';
+
+      UPDATE monitors SET config = json_set(config, '$.ignoreTls', json('true'))
+      WHERE type = 'http' AND json_valid(config) AND json_type(config) = 'object'
+        AND COALESCE(json_type(config, '$.ignoreTls'), 'null') = 'null';
+
+      CREATE TABLE check_daily_totals (
+        monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        total INTEGER NOT NULL,
+        successful INTEGER NOT NULL,
+        PRIMARY KEY (monitor_id, day)
+      ) WITHOUT ROWID;
+      CREATE INDEX check_daily_totals_day ON check_daily_totals(day);
+    `,
+  },
 ];
 
 export function migrate(): void {

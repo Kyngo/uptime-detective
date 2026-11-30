@@ -1,0 +1,197 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import Database from 'better-sqlite3';
+import { io as connectSocket } from 'socket.io-client';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+let db: Database.Database;
+vi.mock('../../src/db/connection.js', () => ({ getDb: () => db }));
+
+import { createApp } from '../../src/app.js';
+import { migrate } from '../../src/db/migrate.js';
+import { signToken } from '../../src/middleware/auth.js';
+import { setupRouter } from '../../src/routes/setup.js';
+import { monitorsRouter } from '../../src/routes/monitors.js';
+import { heartbeatRouter } from '../../src/routes/heartbeat.js';
+import { maintenanceRouter } from '../../src/routes/maintenance.js';
+import { publicStatusRouter } from '../../src/routes/public-status.js';
+import { setupSocketIO } from '../../src/socket.js';
+import { executeHeartbeatCheck } from '../../src/services/checker/heartbeat.js';
+import { pruneCheckHistory } from '../../src/services/check-retention.js';
+import { getMonitor, createMonitor } from '../../src/services/monitor-service.js';
+import { isMaintenanceActive } from '../../src/services/maintenance-windows.js';
+import { stopAllMonitors } from '../../src/services/scheduler.js';
+
+function app() {
+  const api = createApp();
+  api.use('/api/v1/setup', setupRouter);
+  api.use('/api/v1', heartbeatRouter, publicStatusRouter, monitorsRouter, maintenanceRouter);
+  return api;
+}
+
+function admin() {
+  return `Bearer ${signToken({ id: 1, username: 'admin', role: 'admin' })}`;
+}
+
+beforeEach(() => {
+  db = new Database(':memory:');
+  migrate();
+  vi.stubEnv('SETUP_TOKEN', 'test-setup-code');
+});
+
+afterEach(() => {
+  stopAllMonitors();
+  db.close();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('Monitor and setup regressions', () => {
+  it('requires a setup code and commits the first admin and channels together', async () => {
+    const api = request(app());
+    const route = '/api/v1/setup/complete';
+    const setup = { username: 'firstadmin', password: 'test-password', setup_token: 'test-setup-code' };
+    await api.post(route).send({ ...setup, setup_token: 'invalid' }).expect(403);
+    db.exec("CREATE TRIGGER fail_channel BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const notifications = [{ name: 'Alerts', type: 'webhook', config: { url: 'https://example.com' } }];
+    await api.post(route).send({ ...setup, notifications }).expect(500);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM users').get()).toEqual({ count: 0 });
+    db.exec('DROP TRIGGER fail_channel');
+
+    const responses = await Promise.all([
+      api.post(route).send({ ...setup, notifications }),
+      api.post(route).send({ ...setup, username: 'secondadmin', notifications }),
+    ]);
+    expect(responses.map(response => response.status).sort()).toEqual([200, 403]);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM users').get()).toEqual({ count: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM notifications').get()).toEqual({ count: 1 });
+  });
+
+  it('requires socket authentication and limits monitor change events to the id', async () => {
+    const server = createServer(app());
+    const io = setupSocketIO(server);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const anonymous = connectSocket(url, { reconnection: false });
+    const authenticated = connectSocket(url, { reconnection: false, auth: { token: admin().slice(7) } });
+    const denied = new Promise<Error>(resolve => anonymous.once('connect_error', resolve));
+    const accepted = new Promise<void>((resolve, reject) => {
+      authenticated.once('connect', resolve);
+      authenticated.once('connect_error', reject);
+    });
+    try {
+      expect((await denied).message).toBe('Unauthorized');
+      await accepted;
+      const event = new Promise(resolve => authenticated.once('monitor:created', resolve));
+      const monitor = createMonitor({
+        name: 'Monitor', target: 'https://example.com', type: 'http', active: false,
+        config: { headers: { Authorization: 'test-only-credential' } },
+      });
+      expect(await event).toEqual({ monitor_id: monitor.id });
+    } finally {
+      anonymous.close();
+      authenticated.close();
+      await io.close();
+    }
+  });
+
+  it('stays pending until a push or deadline and requires real pushes to recover', async () => {
+    const created = createMonitor({ type: 'heartbeat', name: 'Backup', target: 'backup', interval: 60, recovery_threshold: 2 });
+    const api = request(app());
+    const started = Date.parse(created.created_at.replace(' ', 'T') + 'Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started + 60_000);
+    await executeHeartbeatCheck(created);
+    expect(getMonitor(created.id)?.status).toBe('pending');
+
+    clock.mockReturnValue(started + 120_000);
+    await executeHeartbeatCheck(created);
+    expect(getMonitor(created.id)?.status).toBe('down');
+
+    const url = `/api/v1/heartbeat/${created.heartbeat_token}`;
+    await api.post(url).expect(200);
+    clock.mockReturnValue(started + 180_000);
+    await executeHeartbeatCheck(created);
+    expect(getMonitor(created.id)?.status).toBe('down');
+    await api.post(url).expect(200);
+    expect(getMonitor(created.id)?.status).toBe('up');
+  });
+
+  it('validates scheduling inputs before writing and preserves zero retries', async () => {
+    const api = request(app());
+    const input = { type: 'http', name: 'Example', target: 'https://example.com', active: false, retries: 0 };
+    const created = await api.post('/api/v1/monitors').set('Authorization', admin()).send(input).expect(201);
+    expect(created.body.retries).toBe(0);
+    await api.post('/api/v1/monitors').set('Authorization', admin()).send({ ...input, interval: 0 }).expect(400);
+    await api.put(`/api/v1/monitors/${created.body.id}`).set('Authorization', admin()).send({ interval: -1 }).expect(400);
+    expect(getMonitor(created.body.id)?.interval).toBe(60);
+  });
+
+  it('filters same-day checks and reports no data until a sample exists', async () => {
+    const monitor = createMonitor({ type: 'http', name: 'Example', target: 'https://example.com', active: false });
+    const api = request(app());
+    const base = `/api/v1/monitors/${monitor.id}`;
+    const empty = await api.get(base + '/uptime').set('Authorization', admin()).expect(200);
+    expect(empty.body.uptime_percentage).toBeNull();
+
+    db.prepare('INSERT INTO checks (monitor_id, status, created_at) VALUES (?, 1, ?)').run(monitor.id, '2025-01-01 12:30:00');
+    const result = await api.get(base + '/checks').query({
+      from: '2025-01-01T13:00:00+01:00', to: '2025-01-01T13:59:59+01:00',
+    }).set('Authorization', admin()).expect(200);
+    expect(result.body.total).toBe(1);
+    expect(result.body.checks[0].created_at).toBe('2025-01-01T12:30:00.000Z');
+  });
+
+  it('preserves public uptime totals when historical checks are rolled up', async () => {
+    const monitor = createMonitor({ type: 'http', name: 'Example', target: 'https://example.com' });
+    db.prepare("INSERT INTO status_pages (title, slug, is_public) VALUES ('Example', 'example', 1)").run();
+    db.prepare('INSERT INTO status_page_items (status_page_id, monitor_id) VALUES (1, ?)').run(monitor.id);
+    const api = request(app());
+    const route = '/api/v1/status/example';
+    let result = await api.get(route).expect(200);
+    expect(result.body.overall_status).toBe('no_data');
+    expect(result.body.sections[0].monitors[0].uptime_90d).toBeNull();
+
+    const insert = db.prepare("INSERT INTO checks (monitor_id, status, created_at) VALUES (?, ?, datetime('now', '-15 days'))");
+    insert.run(monitor.id, 0);
+    insert.run(monitor.id, 1);
+    expect(pruneCheckHistory(10)).toBe(2);
+    expect(pruneCheckHistory(10)).toBe(0);
+    result = await api.get(route).expect(200);
+    expect(result.body.sections[0].monitors[0].uptime_90d).toBe(50);
+  });
+
+  it('migrates legacy heartbeat pushes, TLS settings, and maintenance windows', () => {
+    db.exec(`
+      DROP TABLE check_daily_totals;
+      ALTER TABLE monitors DROP COLUMN last_heartbeat_at;
+      ALTER TABLE maintenance_windows DROP COLUMN timezone;
+      DELETE FROM _migrations WHERE version = 5;
+      INSERT INTO monitors (name, type, target) VALUES ('Heartbeat', 'heartbeat', 'backup');
+      INSERT INTO monitors (name, type, target) VALUES ('HTTP', 'http', 'https://example.com');
+      INSERT INTO checks (monitor_id, status, message, created_at)
+        VALUES (1, 1, 'Heartbeat received', '2026-11-28 12:00:00'),
+               (1, 1, 'Last heartbeat 60s ago', '2026-11-28 12:01:00');
+      INSERT INTO maintenance_windows (title, start_at, end_at)
+        VALUES ('Legacy', '2026-11-28T09:00', '2026-11-28T10:00');
+    `);
+    migrate();
+    expect(db.prepare('SELECT last_heartbeat_at FROM monitors WHERE id = 1').get()).toEqual({
+      last_heartbeat_at: Date.parse('2026-11-28T12:00:00Z'),
+    });
+    expect(getMonitor(2)?.config.ignoreTls).toBe(true);
+    expect(db.prepare('SELECT timezone FROM maintenance_windows').get()).toEqual({ timezone: 'UTC' });
+  });
+
+  it('evaluates recurring windows in their saved time zone after a DST change', () => {
+    const window = {
+      start_at: '2026-03-27T09:00:00Z', end_at: '2026-03-27T10:00:00Z',
+      timezone: 'Europe/Madrid', recurring: 'daily' as const,
+    };
+    expect(isMaintenanceActive(window, Date.parse('2026-03-30T08:30:00Z'))).toBe(true);
+    expect(isMaintenanceActive(window, Date.parse('2026-03-30T09:30:00Z'))).toBe(false);
+    expect(isMaintenanceActive({ ...window, recurring: null }, Date.parse('2026-03-30T08:30:00Z'))).toBe(false);
+  });
+});

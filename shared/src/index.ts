@@ -59,7 +59,7 @@ export interface MonitorConfig {
   body_match?: string;
   accepted_status_codes?: string; // e.g. "200-299"
   follow_redirects?: boolean;
-  ignoreTls?: boolean; // Ignore invalid/self-signed TLS certificates (default: true)
+  ignoreTls?: boolean; // Ignore invalid/self-signed TLS certificates (default: false)
   // DNS
   dns_record_type?: DnsRecordType;
   dns_resolver?: string;
@@ -168,7 +168,7 @@ export interface MonitorWithStatus extends Monitor {
 export interface UptimeResponse {
   monitor_id: number;
   period_days: number;
-  uptime_percentage: number;
+  uptime_percentage: number | null;
   total_checks: number;
   successful_checks: number;
 }
@@ -184,8 +184,8 @@ export interface CheckHistoryQuery {
 
 export interface ServerToClientEvents {
   'monitor:status': (data: { monitor_id: number; status: MonitorStatus; check: Check }) => void;
-  'monitor:created': (data: Monitor) => void;
-  'monitor:updated': (data: Monitor) => void;
+  'monitor:created': (data: { monitor_id: number }) => void;
+  'monitor:updated': (data: { monitor_id: number }) => void;
   'monitor:deleted': (data: { monitor_id: number }) => void;
   'incident:created': (data: Incident) => void;
   'incident:resolved': (data: Incident) => void;

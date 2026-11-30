@@ -1,24 +1,78 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue';
 import { useRoute } from 'vue-router';
+import type { MonitorStatus } from '@uptime-detective/shared';
 import { useAuthStore } from '../stores/auth.js';
 import UptimeBar from '../components/UptimeBar.vue';
 
+interface StatusMonitor {
+  id: number;
+  name: string;
+  current_status: MonitorStatus;
+  uptime_90d: number | null;
+  daily_bars: { date: string; uptime_pct: number | null; total_checks: number }[];
+  incidents: { started_at: string; cause: string | null; duration_seconds: number | null }[];
+}
+
+type StatusSection = { monitors: StatusMonitor[] } & (
+  { type: 'group'; group: { name: string } } | { type: 'monitor' }
+);
+
+interface StatusPageData {
+  title: string;
+  description: string | null;
+  logo_url: string | null;
+  show_powered_by: boolean;
+  overall_status: string;
+  sections: StatusSection[];
+}
+
 const route = useRoute();
 const auth = useAuthStore();
-const data = ref<any>(null);
+const data = ref<StatusPageData | null>(null);
 const loading = ref(true);
 const error = ref('');
+
+const sections = computed(() => {
+  const downMonitors = new Map<number, StatusMonitor>();
+  const remainingSections: { title?: string; monitors: StatusMonitor[] }[] = [];
+
+  for (const section of data.value?.sections ?? []) {
+    const monitors: StatusMonitor[] = [];
+    for (const monitor of section.monitors) {
+      if (monitor.current_status === 'down') {
+        downMonitors.set(monitor.id, monitor);
+      } else {
+        monitors.push(monitor);
+      }
+    }
+    if (monitors.length > 0 || section.monitors.length === 0) {
+      remainingSections.push({
+        title: section.type === 'group' ? section.group.name : undefined,
+        monitors,
+      });
+    }
+  }
+
+  if (downMonitors.size === 0) return remainingSections;
+
+  const downSection = {
+    title: 'Down Monitors',
+    monitors: [...downMonitors.values()].sort((a, b) => a.name.localeCompare(b.name)),
+  };
+  return [downSection, ...remainingSections];
+});
 
 const overallLabel = computed(() => {
   const map: Record<string, string> = {
     operational: 'All Systems Operational',
+    no_data: 'Awaiting Monitoring Data',
     degraded_performance: 'Degraded Performance',
     partial_outage: 'Partial Outage',
     major_outage: 'Major Outage',
     maintenance: 'Scheduled Maintenance',
   };
-  return map[data.value?.overall_status] || 'Unknown';
+  return map[data.value?.overall_status ?? ''] || 'Unknown';
 });
 
 const overallColor = computed(() => {
@@ -29,7 +83,7 @@ const overallColor = computed(() => {
     major_outage: 'bg-red-500',
     maintenance: 'bg-blue-500',
   };
-  return map[data.value?.overall_status] || 'bg-gray-400';
+  return map[data.value?.overall_status ?? ''] || 'bg-gray-400';
 });
 
 onMounted(async () => {
@@ -76,9 +130,9 @@ function statusText(status: string): string {
         </div>
 
         <!-- Sections -->
-        <div v-for="(section, si) in data.sections" :key="si" class="mb-8">
-          <h2 v-if="section.type === 'group'" class="text-sm font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wide mb-3">
-            {{ section.group.name }}
+        <div v-for="(section, si) in sections" :key="si" class="mb-8">
+          <h2 v-if="section.title" class="text-sm font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wide mb-3">
+            {{ section.title }}
           </h2>
 
           <div class="space-y-3">
@@ -91,7 +145,7 @@ function statusText(status: string): string {
                   <span class="font-medium text-gray-900 dark:text-white">{{ monitor.name }}</span>
                 </div>
                 <div class="flex items-center gap-3 text-sm">
-                  <span class="text-gray-500">{{ monitor.uptime_90d }}% uptime</span>
+                  <span class="text-gray-500">{{ monitor.uptime_90d == null ? 'No uptime data' : monitor.uptime_90d + '% uptime' }}</span>
                   <span :class="['text-xs font-medium', monitor.current_status === 'up' ? 'text-green-600' : 'text-red-600']">
                     {{ statusText(monitor.current_status) }}
                   </span>

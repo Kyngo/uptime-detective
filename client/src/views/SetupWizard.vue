@@ -18,6 +18,7 @@ const error = ref('');
 // Step 1: Admin account
 const username = ref('');
 const password = ref('');
+const setupCode = ref('');
 const confirmPassword = ref('');
 
 // Step 2: Notifications
@@ -60,6 +61,7 @@ const configFields = computed(() => {
 const step1Valid = computed(() => {
   return (
     username.value.length >= 3 &&
+    setupCode.value.trim().length > 0 &&
     password.value.length >= 6 &&
     password.value === confirmPassword.value
   );
@@ -110,6 +112,7 @@ async function completeSetup() {
       body: JSON.stringify({
         username: username.value,
         password: password.value,
+        setup_token: setupCode.value.trim(),
         notifications: notifications.value,
       }),
     });
@@ -196,6 +199,13 @@ async function completeSetup() {
               <p v-if="username.length > 0 && username.length < 3" class="mt-1 text-xs text-red-500">
                 Must be at least 3 characters
               </p>
+            </div>
+
+            <div>
+              <label for="setup-code" class="block text-sm font-medium mb-1">Setup code</label>
+              <input id="setup-code" v-model="setupCode" type="password" autocomplete="off" required
+                class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-gray-600 dark:bg-gray-700" />
+              <p class="mt-1 text-xs text-gray-500">Use the code from the server startup logs or your configured SETUP_TOKEN.</p>
             </div>
 
             <div>

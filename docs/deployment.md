@@ -14,7 +14,7 @@ export JWT_SECRET=$(openssl rand -base64 32)
 docker compose up --build -d
 ```
 
-Open http://localhost:3300. The setup wizard guides you through creating your admin account.
+Open http://localhost:3300. Enter the setup code from `docker compose logs uptime-detective` or use your configured `SETUP_TOKEN`.
 
 ### Docker Compose Configuration
 
@@ -65,8 +65,8 @@ volumes:
 
 The build uses two stages:
 
-1. **Builder** — Node 22 Alpine, installs all dependencies, compiles TypeScript, builds the Vue SPA
-2. **Production** — Node 22 Alpine, production deps only, non-root `node` user, `iputils` for ping
+1. **Builder** — Node 24 Alpine, installs all dependencies, compiles TypeScript, builds the Vue SPA
+2. **Production** — Node 24 Alpine, production deps only, non-root `node` user, `iputils` for ping
 
 Final image includes:
 - Compiled server JavaScript (`server/dist/`)
@@ -138,7 +138,7 @@ The `Upgrade` and `Connection` headers are required for WebSocket (Socket.IO) to
 
 ### Prerequisites
 
-- Node.js 22+
+- Node.js 24 (used by CI and Docker)
 - npm 10+
 - `iputils-ping` or equivalent (for ICMP monitors)
 

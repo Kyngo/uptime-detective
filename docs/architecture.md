@@ -21,7 +21,7 @@ graph LR
     end
 
     subgraph Server["Express.js API"]
-        C[Scheduler<br/>node-cron]
+        C[Interval Scheduler]
         D[Check Engine<br/>HTTP / ICMP / DNS / TLS / TCP]
         E[Notifiers<br/>Webhook / Email / Slack / Discord / Telegram]
         G[Telegram Bot<br/>long polling + commands]
@@ -47,16 +47,16 @@ graph LR
 | Frontend | Vue 3, Vite 6, Pinia, Vue Router, Chart.js, Tailwind CSS |
 | Backend | Express.js 4, TypeScript 5.7, Socket.IO 4 |
 | Database | SQLite (better-sqlite3, WAL mode) |
-| Scheduling | node-cron |
+| Scheduling | Node.js interval timers |
 | Auth | JWT + API tokens (bcrypt password hashing) |
 | Security | Helmet, express-rate-limit, CORS, CSP headers |
 | Notifications | nodemailer (SMTP), native HTTP (webhooks, Slack, Discord, Telegram) |
 | Telegram Bot | Native `fetch` against the Telegram Bot API, long polling (no webhook) |
-| Container | Node 22 Alpine, multi-stage build, non-root user |
+| Container | Node 24 Alpine, multi-stage build, non-root user |
 
 ## Check Engine
 
-The check engine is an in-process scheduler built on node-cron. Each active monitor gets its own cron job based on its configured interval.
+Each active monitor has a timer based on its configured interval in seconds. The scheduler skips a tick while the previous check for that monitor is in flight. Replacing or stopping a job invalidates its in-flight result.
 
 ### Check Flow
 
@@ -136,18 +136,18 @@ See [Telegram Bot](./telegram.md) for setup and the full command reference.
 
 ## Real-time Updates
 
-Socket.IO broadcasts events to all connected dashboard clients:
+Socket.IO requires an authentication token in the connection handshake and broadcasts updates to authenticated dashboard clients.
 
 | Event | Payload | When |
 |-------|---------|------|
-| `check:result` | Check result object | Every check completes |
-| `monitor:created` | Monitor object | New monitor created |
-| `monitor:updated` | Monitor object | Monitor config changed |
+| `monitor:status` | Monitor ID, confirmed status, and check result | A check is recorded |
+| `monitor:created` | `{ monitor_id }` | New monitor created |
+| `monitor:updated` | `{ monitor_id }` | Monitor config changed |
 | `monitor:deleted` | `{ monitor_id }` | Monitor deleted |
 | `incident:created` | Incident object | New downtime detected |
 | `incident:resolved` | Incident object | Downtime resolved |
 
-Clients subscribe on connect and receive all events globally.
+Dashboard clients refetch monitor details through the authenticated REST API when a monitor is created or updated.
 
 ## Non-Functional Requirements
 
