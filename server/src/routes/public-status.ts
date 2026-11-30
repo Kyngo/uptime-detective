@@ -1,13 +1,20 @@
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
-import { getDailyCheckTotals } from '../services/check-retention.js';
+import { getDailyCheckTotalsForMonitors, type DailyCheckTotal } from '../services/check-retention.js';
 import { getDb } from '../db/connection.js';
-import type { MonitorStatus } from '@uptime-detective/shared';
+import type { Monitor, MonitorStatus } from '@uptime-detective/shared';
 import { normalizeMonitorStatus } from '../services/checker/thresholds.js';
 
 export const publicStatusRouter = Router();
 
 const JWT_SECRET = () => process.env.JWT_SECRET || 'dev-secret-change-me';
+const HISTORY_DAYS = 90;
+const DAY_MS = 86_400_000;
+
+type StatusMonitor = Pick<Monitor, 'id' | 'name' | 'type' | 'status'>;
+type StatusGroup = { id: number; name: string; description: string | null };
+type StatusSection = { monitors: StatusMonitor[] } &
+  ({ type: 'group'; group: StatusGroup } | { type: 'monitor' });
 
 /**
  * Attempt to authenticate the request optionally.
@@ -56,37 +63,43 @@ publicStatusRouter.get('/status/:slug', (req, res) => {
   // Get items with their associated data
   const items = db.prepare('SELECT * FROM status_page_items WHERE status_page_id = ? ORDER BY sort_order ASC').all(page.id) as any[];
 
-  const sections: any[] = [];
+  const sections: StatusSection[] = [];
 
   for (const item of items) {
     if (item.group_id) {
       // Group item — get group + all monitors in it
-      const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(item.group_id) as any;
+      const group = db.prepare('SELECT id, name, description FROM groups WHERE id = ?').get(item.group_id) as StatusGroup | undefined;
       if (!group) continue;
 
-      const monitors = db.prepare('SELECT * FROM monitors WHERE group_id = ? AND active = 1 ORDER BY name ASC').all(item.group_id) as any[];
-      const enrichedMonitors = monitors.map((m: any) => enrichMonitor(db, m));
+      const monitors = db.prepare(
+        'SELECT id, name, type, status FROM monitors WHERE group_id = ? AND active = 1 ORDER BY name ASC'
+      ).all(item.group_id) as StatusMonitor[];
 
-      sections.push({
-        type: 'group',
-        group: { id: group.id, name: group.name, description: group.description },
-        monitors: enrichedMonitors,
-      });
+      sections.push({ type: 'group', group, monitors });
     } else if (item.monitor_id) {
       // Individual monitor item
-      const monitor = db.prepare('SELECT * FROM monitors WHERE id = ? AND active = 1').get(item.monitor_id) as any;
+      const monitor = db.prepare(
+        'SELECT id, name, type, status FROM monitors WHERE id = ? AND active = 1'
+      ).get(item.monitor_id) as StatusMonitor | undefined;
       if (!monitor) continue;
 
-      sections.push({
-        type: 'monitor',
-        monitors: [enrichMonitor(db, monitor)],
-      });
+      sections.push({ type: 'monitor', monitors: [monitor] });
     }
   }
 
-  // Calculate overall status
-  const allMonitors = sections.flatMap((s) => s.monitors);
-  const overallStatus = calculateOverallStatus(allMonitors);
+  const now = Date.now();
+  const monitors = new Map(sections.flatMap(section => section.monitors.map(monitor => [monitor.id, monitor] as const)));
+  const totals = getDailyCheckTotalsForMonitors([...monitors.keys()], HISTORY_DAYS, now);
+  const dates = Array.from({ length: HISTORY_DAYS }, (_, index) =>
+    new Date(now - (HISTORY_DAYS - 1 - index) * DAY_MS).toISOString().slice(0, 10)
+  );
+  const enriched = new Map([...monitors.values()].map(monitor =>
+    [monitor.id, enrichMonitor(db, monitor, totals.get(monitor.id) ?? [], dates)] as const
+  ));
+  const enrichedSections = sections.map(section => ({
+    ...section,
+    monitors: section.monitors.map(monitor => enriched.get(monitor.id)!),
+  }));
 
   res.json({
     title: page.title,
@@ -95,25 +108,22 @@ publicStatusRouter.get('/status/:slug', (req, res) => {
     logo_url: page.logo_url,
     custom_css: page.custom_css,
     show_powered_by: Boolean(page.show_powered_by),
-    overall_status: overallStatus,
-    sections,
-    generated_at: new Date().toISOString(),
+    overall_status: calculateOverallStatus([...enriched.values()]),
+    sections: enrichedSections,
+    generated_at: new Date(now).toISOString(),
   });
 });
 
-function enrichMonitor(db: any, monitor: any) {
+function enrichMonitor(db: ReturnType<typeof getDb>, monitor: StatusMonitor, totals: DailyCheckTotal[], dates: string[]) {
   // Reported status is the confirmed status persisted on the monitor: it only
   // flips after the configured failure/recovery threshold is reached.
   const currentStatus: MonitorStatus = normalizeMonitorStatus(monitor.status);
 
-  const totals = getDailyCheckTotals(monitor.id, 90);
   const samples = totals.reduce((sum, day) => sum + day.total, 0);
   const successful = totals.reduce((sum, day) => sum + day.successful, 0);
   const uptime90d = samples ? Math.round(successful / samples * 10000) / 100 : null;
   const byDay = new Map(totals.map(day => [day.day, day]));
-  const now = Date.now();
-  const dailyBars = Array.from({ length: 90 }, (_, index) => {
-    const date = new Date(now - (89 - index) * 86_400_000).toISOString().slice(0, 10);
+  const dailyBars = dates.map(date => {
     const day = byDay.get(date);
     return {
       date,
@@ -140,7 +150,7 @@ function enrichMonitor(db: any, monitor: any) {
   };
 }
 
-function calculateOverallStatus(monitors: any[]): string {
+function calculateOverallStatus(monitors: { current_status: MonitorStatus }[]): string {
   if (monitors.length === 0) return 'no_data';
 
   const statuses = monitors.map((m) => m.current_status);

@@ -144,31 +144,55 @@ describe('Monitor and setup regressions', () => {
     expect(result.body.checks[0].created_at).toBe('2025-01-01T12:30:00.000Z');
   });
 
-  it('preserves public uptime totals when historical checks are rolled up', async () => {
-    const monitor = createMonitor({ type: 'http', name: 'Example', target: 'https://example.com' });
-    db.prepare("INSERT INTO status_pages (title, slug, is_public) VALUES ('Example', 'example', 1)").run();
-    db.prepare('INSERT INTO status_page_items (status_page_id, monitor_id) VALUES (1, ?)').run(monitor.id);
+  it('preserves public uptime totals across the migration, new checks, and pruning', async () => {
+    db.exec(`
+      DROP TRIGGER checks_add_daily_total;
+      DELETE FROM _migrations WHERE version = 6;
+      INSERT INTO groups (name, slug) VALUES ('Examples', 'examples');
+      INSERT INTO monitors (name, type, target, group_id)
+        VALUES ('Example', 'http', 'https://example.com', 1),
+               ('Other', 'http', 'https://example.org', 1);
+      INSERT INTO status_pages (title, slug, is_public) VALUES ('Example', 'example', 1);
+      INSERT INTO status_page_items (status_page_id, group_id) VALUES (1, 1);
+      INSERT INTO status_page_items (status_page_id, monitor_id, sort_order) VALUES (1, 1, 1);
+      INSERT INTO check_daily_totals (monitor_id, day, total, successful)
+        VALUES (1, date('now', '-15 days'), 2, 1);
+      INSERT INTO checks (monitor_id, status, created_at)
+        VALUES (1, 1, datetime('now', '-15 days')),
+               (1, 0, datetime('now', '-15 days'));
+    `);
+    migrate();
+    migrate();
+
     const api = request(app());
     const route = '/api/v1/status/example';
-    let result = await api.get(route).expect(200);
-    expect(result.body.overall_status).toBe('no_data');
-    expect(result.body.sections[0].monitors[0].uptime_90d).toBeNull();
+    const before = (await api.get(route).expect(200)).body;
+    const [example, other] = before.sections[0].monitors;
+    expect(example.uptime_90d).toBe(50);
+    expect(example.daily_bars[74]).toMatchObject({ total_checks: 4, uptime_pct: 50 });
+    expect(other.uptime_90d).toBeNull();
+    expect(before.sections[1].monitors[0]).toEqual(example);
 
-    const insert = db.prepare("INSERT INTO checks (monitor_id, status, created_at) VALUES (?, ?, datetime('now', '-15 days'))");
-    insert.run(monitor.id, 0);
-    insert.run(monitor.id, 1);
+    db.prepare('INSERT INTO checks (monitor_id, status) VALUES (1, 1), (2, 0)').run();
+    const updated = (await api.get(route).expect(200)).body;
+    expect(updated.sections[0].monitors.map((monitor: { uptime_90d: number }) => monitor.uptime_90d)).toEqual([60, 0]);
+    expect(updated.sections[0].monitors[0].daily_bars[89]).toMatchObject({ total_checks: 1, uptime_pct: 100 });
+
     expect(pruneCheckHistory(10)).toBe(2);
     expect(pruneCheckHistory(10)).toBe(0);
-    result = await api.get(route).expect(200);
-    expect(result.body.sections[0].monitors[0].uptime_90d).toBe(50);
+    const pruned = (await api.get(route).expect(200)).body;
+    expect(pruned.sections).toEqual(updated.sections);
+    const uptime = await api.get('/api/v1/monitors/1/uptime').set('Authorization', admin()).expect(200);
+    expect(uptime.body).toMatchObject({ total_checks: 5, successful_checks: 3, uptime_percentage: 60 });
   });
 
   it('migrates legacy heartbeat pushes, TLS settings, and maintenance windows', () => {
     db.exec(`
+      DROP TRIGGER checks_add_daily_total;
       DROP TABLE check_daily_totals;
       ALTER TABLE monitors DROP COLUMN last_heartbeat_at;
       ALTER TABLE maintenance_windows DROP COLUMN timezone;
-      DELETE FROM _migrations WHERE version = 5;
+      DELETE FROM _migrations WHERE version >= 5;
       INSERT INTO monitors (name, type, target) VALUES ('Heartbeat', 'heartbeat', 'backup');
       INSERT INTO monitors (name, type, target) VALUES ('HTTP', 'http', 'https://example.com');
       INSERT INTO checks (monitor_id, status, message, created_at)

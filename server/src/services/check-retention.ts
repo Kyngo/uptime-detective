@@ -7,44 +7,50 @@ const BATCH_SIZE = 10_000;
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 
-type DailyCheckTotal = { day: string; total: number; successful: number };
+export type DailyCheckTotal = { day: string; total: number; successful: number };
 
 function firstDay(days: number, now = Date.now()): string {
   return new Date(now - (days - 1) * DAY).toISOString().slice(0, 10);
 }
 
 export function getDailyCheckTotals(monitorId: number, days: number): DailyCheckTotal[] {
-  const start = firstDay(days);
-  return getDb().prepare(`
-    SELECT day, SUM(total) AS total, SUM(successful) AS successful FROM (
-      SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS total,
-        SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END) AS successful
-      FROM checks
-      WHERE monitor_id = ? AND created_at >= ?
-      GROUP BY day
-      UNION ALL
-      SELECT day, total, successful FROM check_daily_totals WHERE monitor_id = ? AND day >= ?
-    ) GROUP BY day ORDER BY day
-  `).all(monitorId, start, monitorId, start) as DailyCheckTotal[];
+  return getDailyCheckTotalsForMonitors([monitorId], days).get(monitorId) ?? [];
+}
+
+export function getDailyCheckTotalsForMonitors(
+  monitorIds: number[],
+  days: number,
+  now = Date.now(),
+): Map<number, DailyCheckTotal[]> {
+  const byMonitor = new Map<number, DailyCheckTotal[]>();
+  if (monitorIds.length === 0) return byMonitor;
+
+  const rows = getDb().prepare(`
+    SELECT monitor_id, day, total, successful
+    FROM check_daily_totals
+    WHERE monitor_id IN (SELECT value FROM json_each(?)) AND day >= ?
+    ORDER BY monitor_id, day
+  `).all(JSON.stringify(monitorIds), firstDay(days, now)) as (DailyCheckTotal & { monitor_id: number })[];
+
+  for (const { monitor_id, ...total } of rows) {
+    const totals = byMonitor.get(monitor_id);
+    if (totals) totals.push(total);
+    else byMonitor.set(monitor_id, [total]);
+  }
+  return byMonitor;
 }
 
 export function pruneCheckHistory(rawDays: number, now = Date.now()): number {
   const db = getDb();
   const cutoff = firstDay(rawDays, now);
   const archiveCutoff = firstDay(AGGREGATE_DAYS, now);
-  // Both statements select the same batch inside the write transaction.
-  const batch = 'SELECT id FROM checks WHERE created_at < ? ORDER BY created_at, id LIMIT ?';
+  // Raw checks already contributed to the daily totals when they were inserted.
   return db.transaction(() => {
-    db.prepare(`
-      INSERT INTO check_daily_totals (monitor_id, day, total, successful)
-      SELECT monitor_id, substr(created_at, 1, 10), COUNT(*),
-        SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END)
-      FROM checks WHERE id IN (${batch}) AND created_at >= ?
-      GROUP BY monitor_id, substr(created_at, 1, 10)
-      ON CONFLICT(monitor_id, day) DO UPDATE
-        SET total = total + excluded.total, successful = successful + excluded.successful
-    `).run(cutoff, BATCH_SIZE, archiveCutoff);
-    const { changes } = db.prepare(`DELETE FROM checks WHERE id IN (${batch})`).run(cutoff, BATCH_SIZE);
+    const { changes } = db.prepare(`
+      DELETE FROM checks WHERE id IN (
+        SELECT id FROM checks WHERE created_at < ? ORDER BY created_at, id LIMIT ?
+      )
+    `).run(cutoff, BATCH_SIZE);
     db.prepare('DELETE FROM check_daily_totals WHERE day < ?').run(archiveCutoff);
     return changes;
   }).immediate();

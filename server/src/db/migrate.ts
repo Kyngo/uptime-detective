@@ -273,6 +273,29 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX check_daily_totals_day ON check_daily_totals(day);
     `,
   },
+  {
+    version: 6,
+    name: 'maintain_daily_check_totals_on_insert',
+    sql: `
+      -- Existing totals contain only pruned checks. Add the retained raw checks once.
+      INSERT INTO check_daily_totals (monitor_id, day, total, successful)
+      SELECT monitor_id, substr(created_at, 1, 10), COUNT(*), SUM(status = 1)
+      FROM checks
+      WHERE created_at >= date('now', '-364 days')
+      GROUP BY monitor_id, substr(created_at, 1, 10)
+      ON CONFLICT(monitor_id, day) DO UPDATE
+        SET total = total + excluded.total, successful = successful + excluded.successful;
+
+      CREATE TRIGGER checks_add_daily_total AFTER INSERT ON checks
+      WHEN NEW.created_at IS NOT NULL
+      BEGIN
+        INSERT INTO check_daily_totals (monitor_id, day, total, successful)
+        VALUES (NEW.monitor_id, substr(NEW.created_at, 1, 10), 1, NEW.status = 1)
+        ON CONFLICT(monitor_id, day) DO UPDATE
+          SET total = total + excluded.total, successful = successful + excluded.successful;
+      END;
+    `,
+  },
 ];
 
 export function migrate(): void {
