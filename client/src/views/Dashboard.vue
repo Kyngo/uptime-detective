@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { Group, MonitorStatus, MonitorWithStatus, ServerToClientEvents } from '@uptime-detective/shared';
 import DashboardMonitorRow from '../components/DashboardMonitorRow.vue';
 import { useApi } from '../composables/useApi.js';
@@ -26,6 +26,9 @@ const statusColors: Record<DisplayStatus, string> = {
 const statuses: DisplayStatus[] = ['up', 'down', 'degraded', 'maintenance', 'paused', 'pending'];
 const statusOrder: DisplayStatus[] = ['down', 'degraded', 'maintenance', 'pending', 'up', 'paused'];
 const ungrouped = { id: null, name: 'Ungrouped' };
+const downSection = { id: 'down' as const, name: 'Down monitors' };
+type SectionId = number | null | typeof downSection.id;
+
 const typeLabels = {
   http: 'HTTP',
   icmp: 'Ping',
@@ -44,6 +47,12 @@ const error = ref('');
 const search = ref('');
 const filter = ref<DisplayStatus | 'all'>('all');
 const inventoryHeading = ref<HTMLElement | null>(null);
+const collapsedGroups = ref(new Set<SectionId>());
+const collapsedResults = ref(new Set<SectionId>());
+const collapsedSections = computed(() =>
+  filter.value !== 'all' || search.value.trim() ? collapsedResults.value : collapsedGroups.value);
+
+watch([search, filter], () => collapsedResults.value.clear());
 
 const groupsById = computed(() => new Map<number | null, Group>(groups.value.map(group => [group.id, group])));
 const inventory = computed(() => monitors.value.map(monitor => ({
@@ -85,19 +94,26 @@ const visibleMonitors = computed(() => {
   });
 });
 
-const visibleGroups = computed(() => {
-  const rowsByGroup = new Map<number | null, typeof visibleMonitors.value>();
+const visibleSections = computed(() => {
+  const rowsBySection = new Map<SectionId, typeof visibleMonitors.value>();
   for (const row of visibleMonitors.value) {
-    const rows = rowsByGroup.get(row.group.id);
+    const sectionId = row.status === 'down' ? downSection.id : row.group.id;
+    const rows = rowsBySection.get(sectionId);
     if (rows) rows.push(row);
-    else rowsByGroup.set(row.group.id, [row]);
+    else rowsBySection.set(sectionId, [row]);
   }
 
-  return [...groups.value, ungrouped].flatMap(({ id, name }) => {
-    const rows = rowsByGroup.get(id);
+  return [downSection, ...groups.value, ungrouped].flatMap(({ id, name }) => {
+    const rows = rowsBySection.get(id);
     return rows ? [{ id, name, rows }] : [];
   });
 });
+
+function toggleSection(id: SectionId) {
+  const collapsed = collapsedSections.value;
+  if (collapsed.has(id)) collapsed.delete(id);
+  else collapsed.add(id);
+}
 
 function showDownMonitors() {
   filter.value = 'down';
@@ -274,19 +290,51 @@ onUnmounted(() => {
                 <th scope="col" class="w-16 px-2 py-2 text-right font-semibold sm:w-28 sm:px-4">24h uptime</th>
               </tr>
             </thead>
-            <tbody v-for="group in visibleGroups" :key="group.id ?? 'ungrouped'">
-              <tr class="bg-slate-100 text-sm dark:bg-slate-900/60 [&>th]:border-t [&>th]:border-slate-200 [&>th]:px-3 [&>th]:py-2 [&>th]:font-semibold dark:[&>th]:border-slate-700 sm:[&>th]:px-4">
-                <th scope="rowgroup" colspan="3" class="break-words md:hidden">{{ group.name }}</th>
-                <th scope="rowgroup" colspan="4" class="hidden break-words md:table-cell">{{ group.name }}</th>
+            <tbody v-for="section in visibleSections" :key="section.id ?? 'ungrouped'">
+              <tr
+                class="text-sm"
+                :class="section.id === downSection.id
+                  ? 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
+                  : 'bg-slate-100 dark:bg-slate-900/60'"
+              >
+                <th
+                  v-for="columns in [3, 4]"
+                  :key="columns"
+                  scope="rowgroup"
+                  :colspan="columns"
+                  class="break-words border-t border-slate-200 p-0 font-semibold dark:border-slate-700"
+                  :class="columns === 3 ? 'md:hidden' : 'hidden md:table-cell'"
+                >
+                  <span v-if="section.id === downSection.id" class="block px-3 py-2 sm:px-4">{{ section.name }}</span>
+                  <button
+                    v-else
+                    type="button"
+                    :aria-expanded="!collapsedSections.has(section.id)"
+                    class="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-slate-200/70 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-600 dark:hover:bg-slate-700 sm:px-4"
+                    @click="toggleSection(section.id)"
+                  >
+                    <span
+                      aria-hidden="true"
+                      class="h-1.5 w-1.5 shrink-0 border-b-2 border-r-2 border-current text-slate-500 dark:text-slate-400"
+                      :class="collapsedSections.has(section.id) ? '-rotate-45' : '-translate-y-px rotate-45'"
+                    ></span>
+                    <span class="min-w-0">{{ section.name }}</span>
+                    <span class="ml-auto shrink-0 text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
+                      {{ section.rows.length }} <span class="sr-only">{{ section.rows.length === 1 ? 'monitor' : 'monitors' }}</span>
+                    </span>
+                  </button>
+                </th>
               </tr>
-              <DashboardMonitorRow
-                v-for="{ monitor, status, type } in group.rows"
-                :key="monitor.id"
-                :monitor="monitor"
-                :status="statusLabels[status]"
-                :status-color="statusColors[status]"
-                :type="type"
-              />
+              <template v-if="!collapsedSections.has(section.id)">
+                <DashboardMonitorRow
+                  v-for="{ monitor, status, type } in section.rows"
+                  :key="monitor.id"
+                  :monitor="monitor"
+                  :status="statusLabels[status]"
+                  :status-color="statusColors[status]"
+                  :type="type"
+                />
+              </template>
             </tbody>
           </table>
         </template>
