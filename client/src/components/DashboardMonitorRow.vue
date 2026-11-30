@@ -6,7 +6,6 @@ const props = defineProps<{
   monitor: MonitorWithStatus;
   status: string;
   statusColor: string;
-  group: string;
   type: string;
 }>();
 
@@ -31,8 +30,8 @@ const uptime = computed(() => props.monitor.uptime_24h == null ? '—' : `${prop
           {{ tag }}
         </span>
       </div>
-      <p class="mt-0.5 text-xs text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300 md:hidden">
-        {{ group }}<template v-if="monitor.avg_response_time != null"> · {{ latency }} avg</template>
+      <p v-if="monitor.avg_response_time != null" class="mt-0.5 text-xs text-slate-600 dark:text-slate-300 md:hidden">
+        {{ latency }} avg
       </p>
     </td>
     <td class="px-1 py-2.5 sm:px-2">
@@ -41,7 +40,6 @@ const uptime = computed(() => props.monitor.uptime_24h == null ? '—' : `${prop
         {{ status }}
       </span>
     </td>
-    <td class="hidden px-2 py-2.5 text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300 md:table-cell">{{ group }}</td>
     <td class="hidden px-2 py-2.5 text-right font-mono text-xs tabular-nums md:table-cell">
       <span v-if="monitor.avg_response_time == null" aria-label="No response time data">—</span>
       <template v-else>{{ latency }}</template>

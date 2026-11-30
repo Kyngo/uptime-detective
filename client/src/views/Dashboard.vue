@@ -25,6 +25,7 @@ const statusColors: Record<DisplayStatus, string> = {
 };
 const statuses: DisplayStatus[] = ['up', 'down', 'degraded', 'maintenance', 'paused', 'pending'];
 const statusOrder: DisplayStatus[] = ['down', 'degraded', 'maintenance', 'pending', 'up', 'paused'];
+const ungrouped = { id: null, name: 'Ungrouped' };
 const typeLabels = {
   http: 'HTTP',
   icmp: 'Ping',
@@ -44,11 +45,11 @@ const search = ref('');
 const filter = ref<DisplayStatus | 'all'>('all');
 const inventoryHeading = ref<HTMLElement | null>(null);
 
-const groupNames = computed(() => new Map<number | null, string>(groups.value.map(group => [group.id, group.name])));
+const groupsById = computed(() => new Map<number | null, Group>(groups.value.map(group => [group.id, group])));
 const inventory = computed(() => monitors.value.map(monitor => ({
   monitor,
   status: monitor.active ? monitor.current_status : 'paused' as const,
-  group: groupNames.value.get(monitor.group_id) ?? 'Ungrouped',
+  group: groupsById.value.get(monitor.group_id) ?? ungrouped,
   type: typeLabels[monitor.type],
 })).sort((a, b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status)
   || a.monitor.name.localeCompare(b.monitor.name)));
@@ -78,9 +79,23 @@ const visibleMonitors = computed(() => {
   const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return inventory.value.filter(({ monitor, status, group, type }) => {
     if (filter.value !== 'all' && status !== filter.value) return false;
-    const searchable = [monitor.name, monitor.target, group, type, monitor.type, ...(monitor.tags ?? [])]
+    const searchable = [monitor.name, monitor.target, group.name, type, monitor.type, ...(monitor.tags ?? [])]
       .join(' ').toLowerCase();
     return terms.every(term => searchable.includes(term));
+  });
+});
+
+const visibleGroups = computed(() => {
+  const rowsByGroup = new Map<number | null, typeof visibleMonitors.value>();
+  for (const row of visibleMonitors.value) {
+    const rows = rowsByGroup.get(row.group.id);
+    if (rows) rows.push(row);
+    else rowsByGroup.set(row.group.id, [row]);
+  }
+
+  return [...groups.value, ungrouped].flatMap(({ id, name }) => {
+    const rows = rowsByGroup.get(id);
+    return rows ? [{ id, name, rows }] : [];
   });
 });
 
@@ -255,19 +270,21 @@ onUnmounted(() => {
               <tr>
                 <th scope="col" class="px-3 py-2 font-semibold sm:px-4">Monitor</th>
                 <th scope="col" class="w-[5.25rem] px-1 py-2 font-semibold sm:w-28 sm:px-2">Status</th>
-                <th scope="col" class="hidden w-1/5 px-2 py-2 font-semibold md:table-cell">Group</th>
                 <th scope="col" class="hidden w-28 px-2 py-2 text-right font-semibold md:table-cell">Avg latency</th>
                 <th scope="col" class="w-16 px-2 py-2 text-right font-semibold sm:w-28 sm:px-4">24h uptime</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody v-for="group in visibleGroups" :key="group.id ?? 'ungrouped'">
+              <tr class="bg-slate-100 text-sm dark:bg-slate-900/60 [&>th]:border-t [&>th]:border-slate-200 [&>th]:px-3 [&>th]:py-2 [&>th]:font-semibold dark:[&>th]:border-slate-700 sm:[&>th]:px-4">
+                <th scope="rowgroup" colspan="3" class="break-words md:hidden">{{ group.name }}</th>
+                <th scope="rowgroup" colspan="4" class="hidden break-words md:table-cell">{{ group.name }}</th>
+              </tr>
               <DashboardMonitorRow
-                v-for="{ monitor, status, group, type } in visibleMonitors"
+                v-for="{ monitor, status, type } in group.rows"
                 :key="monitor.id"
                 :monitor="monitor"
                 :status="statusLabels[status]"
                 :status-color="statusColors[status]"
-                :group="group"
                 :type="type"
               />
             </tbody>
