@@ -139,6 +139,7 @@ async function fetchMonitors() {
       const update = pendingChecks.get(monitor.id);
       if (update) {
         monitor.current_status = update.status;
+        monitor.unstable_until = update.unstable_until;
         monitor.last_check = update.check;
       }
     }
@@ -167,6 +168,7 @@ const onStatus: ServerToClientEvents['monitor:status'] = (data) => {
   const monitor = monitors.value.find(item => item.id === data.monitor_id);
   if (monitor) {
     monitor.current_status = data.status;
+    monitor.unstable_until = data.unstable_until;
     monitor.last_check = data.check;
   }
 };

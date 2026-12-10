@@ -43,22 +43,27 @@ export async function dispatchNotifications(monitor: Monitor, payload: Notificat
 
   // Get notification channels linked to this monitor
   const channels = db.prepare(`
-    SELECT n.* FROM notifications n
+    SELECT n.*, mute.monitor_id IS NOT NULL AS muted FROM notifications n
     JOIN monitor_notifications mn ON mn.notification_id = n.id
+    LEFT JOIN notification_monitor_mutes mute
+      ON mute.notification_id = n.id AND mute.monitor_id = mn.monitor_id
     WHERE mn.monitor_id = ?
   `).all(monitor.id) as any[];
 
   // Also get default channels (is_default = 1) if monitor has no specific channels
   let allChannels = channels;
   if (channels.length === 0) {
-    const defaults = db.prepare('SELECT * FROM notifications WHERE is_default = 1').all() as any[];
+    const defaults = db.prepare(`
+      SELECT n.*, mute.monitor_id IS NOT NULL AS muted FROM notifications n
+      LEFT JOIN notification_monitor_mutes mute ON mute.notification_id = n.id AND mute.monitor_id = ?
+      WHERE n.is_default = 1
+    `).all(monitor.id) as any[];
     allChannels = defaults;
   }
 
-  if (allChannels.length === 0) return;
-
   // Send to each channel (fire-and-forget, don't block checker)
   for (const channel of allChannels) {
+    if (channel.muted) continue;
     sendToChannel(channel, payload).catch((err) => {
       console.error(`[notify] Failed to send to ${channel.type}/${channel.name}: ${err.message}`);
     });

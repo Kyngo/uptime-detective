@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getDb } from '../db/connection.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { sendTestNotification } from '../services/notifiers/dispatcher.js';
 
 export const notificationsRouter = Router();
@@ -73,6 +73,53 @@ notificationsRouter.post('/notifications/:id/test', async (req, res) => {
   } catch (err: any) {
     res.status(500).json({ error: `Test failed: ${err.message}` });
   }
+});
+
+// List monitors and their mute settings for a channel.
+notificationsRouter.get('/notifications/:id/monitor-mutes', requireAdmin, (req, res) => {
+  const db = getDb();
+  const id = Number(req.params.id);
+  if (!db.prepare('SELECT 1 FROM notifications WHERE id = ?').get(id)) {
+    res.status(404).json({ error: 'Channel not found' });
+    return;
+  }
+
+  const monitors = db.prepare(`
+    SELECT m.id, m.name, m.target, mute.monitor_id IS NOT NULL AS muted
+    FROM monitors m
+    LEFT JOIN notification_monitor_mutes mute ON mute.monitor_id = m.id AND mute.notification_id = ?
+    ORDER BY m.name, m.id
+  `).all(id) as { id: number; name: string; target: string; muted: number }[];
+  res.json(monitors.map(monitor => ({ ...monitor, muted: Boolean(monitor.muted) })));
+});
+
+notificationsRouter.put('/notifications/:id/monitor-mutes/:monitorId', requireAdmin, (req, res) => {
+  const { muted } = req.body ?? {};
+  if (typeof muted !== 'boolean') {
+    res.status(400).json({ error: 'muted must be a boolean' });
+    return;
+  }
+
+  const db = getDb();
+  const id = Number(req.params.id);
+  const monitorId = Number(req.params.monitorId);
+  if (!db.prepare('SELECT 1 FROM notifications WHERE id = ?').get(id)) {
+    res.status(404).json({ error: 'Channel not found' });
+    return;
+  }
+  if (!db.prepare('SELECT 1 FROM monitors WHERE id = ?').get(monitorId)) {
+    res.status(404).json({ error: 'Monitor not found' });
+    return;
+  }
+
+  if (muted) {
+    db.prepare('INSERT OR IGNORE INTO notification_monitor_mutes (notification_id, monitor_id) VALUES (?, ?)')
+      .run(id, monitorId);
+  } else {
+    db.prepare('DELETE FROM notification_monitor_mutes WHERE notification_id = ? AND monitor_id = ?')
+      .run(id, monitorId);
+  }
+  res.json({ muted });
 });
 
 // POST /api/v1/monitors/:monitorId/notifications/:notificationId — link

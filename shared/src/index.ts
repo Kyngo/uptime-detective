@@ -160,6 +160,8 @@ export interface UpdateMonitorRequest extends Partial<CreateMonitorRequest> {}
 
 export interface MonitorWithStatus extends Monitor {
   current_status: MonitorStatus;
+  /** Unix time in milliseconds when the instability label expires. */
+  unstable_until: number | null;
   last_check: Check | null;
   uptime_24h: number | null;
   avg_response_time: number | null;
@@ -183,7 +185,7 @@ export interface CheckHistoryQuery {
 // === Socket.IO Events ===
 
 export interface ServerToClientEvents {
-  'monitor:status': (data: { monitor_id: number; status: MonitorStatus; check: Check }) => void;
+  'monitor:status': (data: { monitor_id: number; status: MonitorStatus; check: Check; unstable_until: number | null }) => void;
   'monitor:created': (data: { monitor_id: number }) => void;
   'monitor:updated': (data: { monitor_id: number }) => void;
   'monitor:deleted': (data: { monitor_id: number }) => void;

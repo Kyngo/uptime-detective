@@ -14,6 +14,8 @@ import { signToken } from '../../src/middleware/auth.js';
 import { setupRouter } from '../../src/routes/setup.js';
 import { monitorsRouter } from '../../src/routes/monitors.js';
 import { heartbeatRouter } from '../../src/routes/heartbeat.js';
+import { notificationsRouter } from '../../src/routes/notifications.js';
+import { dispatchNotifications, type NotificationPayload } from '../../src/services/notifiers/dispatcher.js';
 import { maintenanceRouter } from '../../src/routes/maintenance.js';
 import { publicStatusRouter } from '../../src/routes/public-status.js';
 import { setupSocketIO } from '../../src/socket.js';
@@ -26,7 +28,7 @@ import { stopAllMonitors } from '../../src/services/scheduler.js';
 function app() {
   const api = createApp();
   api.use('/api/v1/setup', setupRouter);
-  api.use('/api/v1', heartbeatRouter, publicStatusRouter, monitorsRouter, maintenanceRouter);
+  api.use('/api/v1', heartbeatRouter, publicStatusRouter, monitorsRouter, maintenanceRouter, notificationsRouter);
   return api;
 }
 
@@ -48,6 +50,58 @@ afterEach(() => {
 });
 
 describe('Monitor and setup regressions', () => {
+  it('mutes linked and default destinations independently and restores delivery on unmute', async () => {
+    const monitor = createMonitor({ name: 'API', target: 'https://example.com', type: 'http', active: false });
+    db.exec(`
+      INSERT INTO notifications (name, type, config, is_default) VALUES
+        ('Slack A', 'slack', '{"webhook_url":"https://example.com/a"}', 1),
+        ('Slack B', 'slack', '{"webhook_url":"https://example.com/b"}', 1);
+    `);
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('OK'));
+    const api = request(app());
+    const path = '/api/v1/notifications/1/monitor-mutes';
+    const setting = `${path}/${monitor.id}`;
+    const payload: NotificationPayload = {
+      event: 'down', monitor_id: monitor.id, monitor_name: monitor.name, monitor_type: monitor.type,
+      target: monitor.target, message: null, response_time: null, status_code: null,
+      timestamp: new Date().toISOString(),
+    };
+    await api.put(setting).set('Authorization', admin()).send({ muted: true }).expect(200);
+    const response = await api.get(path).set('Authorization', admin()).expect(200);
+    expect(response.body).toEqual([{ id: monitor.id, name: monitor.name, target: monitor.target, muted: true }]);
+
+    await dispatchNotifications(monitor, payload);
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['https://example.com/b']);
+    send.mockClear();
+
+    await api.post(`/api/v1/monitors/${monitor.id}/notifications/1`).set('Authorization', admin()).expect(200);
+    await dispatchNotifications(monitor, payload);
+    expect(send).not.toHaveBeenCalled();
+
+    await api.put(setting).set('Authorization', admin()).send({ muted: false }).expect(200);
+    await dispatchNotifications(monitor, payload);
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['https://example.com/a']);
+  });
+
+  it('labels recent recurring outages while retaining the confirmed status', async () => {
+    const monitor = createMonitor({ name: 'API', target: 'https://example.com', type: 'http', active: false });
+    const insert = db.prepare("INSERT INTO incidents (monitor_id, started_at) VALUES (?, datetime('now', ?))");
+    insert.run(monitor.id, '-25 hours');
+    insert.run(monitor.id, '-6 hours');
+    insert.run(monitor.id, '-2 hours');
+    const api = request(app());
+    const url = `/api/v1/monitors/${monitor.id}`;
+    const read = () => api.get(url).set('Authorization', admin()).expect(200);
+    expect((await read()).body.unstable_until).toBeNull();
+
+    insert.run(monitor.id, '-1 hour');
+    db.prepare("UPDATE monitors SET status = 'down' WHERE id = ?").run(monitor.id);
+    const { body } = await read();
+    expect(body.current_status).toBe('down');
+    expect(body.unstable_until).toBeGreaterThan(Date.now() + 17 * 3600000);
+    expect(body.unstable_until).toBeLessThanOrEqual(Date.now() + 18 * 3600000);
+  });
+
   it('requires a setup code and commits the first admin and channels together', async () => {
     const api = request(app());
     const route = '/api/v1/setup/complete';
@@ -190,6 +244,8 @@ describe('Monitor and setup regressions', () => {
     db.exec(`
       DROP TRIGGER checks_add_daily_total;
       DROP TABLE check_daily_totals;
+      DROP TABLE notification_monitor_mutes;
+      DROP INDEX idx_incidents_monitor_started;
       ALTER TABLE monitors DROP COLUMN last_heartbeat_at;
       ALTER TABLE maintenance_windows DROP COLUMN timezone;
       DELETE FROM _migrations WHERE version >= 5;

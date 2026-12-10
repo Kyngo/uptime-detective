@@ -296,6 +296,19 @@ const MIGRATIONS: Migration[] = [
       END;
     `,
   },
+  {
+    version: 7,
+    name: 'channel_monitor_mutes_and_recent_incidents',
+    sql: `
+      CREATE TABLE notification_monitor_mutes (
+        notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+        monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+        PRIMARY KEY (notification_id, monitor_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX idx_notification_monitor_mutes_monitor ON notification_monitor_mutes(monitor_id);
+      CREATE INDEX idx_incidents_monitor_started ON incidents(monitor_id, started_at);
+    `,
+  },
 ];
 
 export function migrate(): void {
