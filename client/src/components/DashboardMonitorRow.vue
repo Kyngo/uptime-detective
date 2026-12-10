@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import InstabilityBadge from './InstabilityBadge.vue';
 import type { MonitorWithStatus } from '@uptime-detective/shared';
 
 const props = defineProps<{
@@ -39,6 +40,7 @@ const uptime = computed(() => props.monitor.uptime_24h == null ? '—' : `${prop
         <span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-current"></span>
         {{ status }}
       </span>
+      <div><InstabilityBadge :until="monitor.unstable_until" /></div>
     </td>
     <td class="hidden px-2 py-2.5 text-right font-mono text-xs tabular-nums md:table-cell">
       <span v-if="monitor.avg_response_time == null" aria-label="No response time data">—</span>

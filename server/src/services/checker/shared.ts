@@ -6,6 +6,7 @@ import type { CheckStatus, Monitor, MonitorStatus } from '@uptime-detective/shar
 import type { CheckResult } from './http.js';
 import { getDb } from '../../db/connection.js';
 import { getIO } from '../../socket.js';
+import { getUnstableUntil } from '../monitor-instability.js';
 import { dispatchNotifications, type NotificationPayload } from '../notifiers/dispatcher.js';
 import {
   DEFAULT_FAILURE_THRESHOLD,
@@ -178,6 +179,7 @@ export function emitCheckResult(
     const data = {
       monitor_id: monitorId,
       status: reportedStatus,
+      unstable_until: getUnstableUntil(monitorId),
       check: {
         monitor_id: monitorId,
         status: result.status,

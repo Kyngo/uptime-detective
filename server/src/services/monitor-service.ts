@@ -18,6 +18,7 @@ import type {
 import { getDb } from '../db/connection.js';
 import { MAX_INTERVAL_SECONDS, startMonitorJob, stopMonitorJob, updateMonitorJob } from './scheduler.js';
 import { getIO } from '../socket.js';
+import { getUnstableUntil } from './monitor-instability.js';
 import {
   DEFAULT_FAILURE_THRESHOLD,
   DEFAULT_RECOVERY_THRESHOLD,
@@ -188,6 +189,7 @@ export function listMonitorsWithStatus(filters: MonitorListFilters = {}): Monito
     return {
       ...monitor,
       current_status: status,
+      unstable_until: getUnstableUntil(monitor.id),
       last_check: lastCheck || null,
       uptime_24h: uptime24h,
       avg_response_time: avgResponseTime,
@@ -212,6 +214,7 @@ export function getMonitorWithStatus(id: number): MonitorWithStatus | null {
   return {
     ...monitor,
     current_status: status,
+    unstable_until: getUnstableUntil(monitor.id),
     last_check: lastCheck || null,
     uptime_24h: uptime24h,
     avg_response_time: avgResponseTime,

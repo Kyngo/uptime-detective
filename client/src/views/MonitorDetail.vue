@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useApi } from '../composables/useApi.js';
 import { useSocket } from '../composables/useSocket.js';
 import { Line } from 'vue-chartjs';
+import InstabilityBadge from '../components/InstabilityBadge.vue';
 import {
   Chart as ChartJS, CategoryScale, LinearScale, PointElement,
   LineElement, Title, Tooltip, Legend, Filler,
@@ -62,6 +63,7 @@ const onStatus: ServerToClientEvents['monitor:status'] = (data) => {
   if (data.monitor_id !== monitorId.value) return;
   if (monitor.value) {
     monitor.value.current_status = data.status;
+    monitor.value.unstable_until = data.unstable_until;
     monitor.value.last_check = data.check;
   }
   checks.value.unshift(data.check);
@@ -81,7 +83,8 @@ onUnmounted(() => socket?.off('monitor:status', onStatus));
 async function togglePause() {
   if (!monitor.value) return;
   const ep = monitor.value.active ? 'pause' : 'resume';
-  monitor.value = await api.post(`/api/v1/monitors/${monitorId.value}/${ep}`, {});
+  const updated = await api.post<{ active: boolean }>(`/api/v1/monitors/${monitorId.value}/${ep}`, {});
+  if (monitor.value) monitor.value.active = updated.active;
 }
 async function deleteMonitor() {
   if (!confirm('Delete this monitor and all check data?')) return;
@@ -130,6 +133,7 @@ function channelIcon(type: string): string {
         <div class="flex items-center gap-3">
           <div :class="['w-4 h-4 rounded-full', monitor.current_status === 'up' ? 'bg-green-500' : monitor.current_status === 'down' ? 'bg-red-500' : 'bg-gray-400']"></div>
           <h1 class="text-2xl font-bold text-gray-900 dark:text-white">{{ monitor.name }}</h1>
+          <InstabilityBadge :until="monitor.unstable_until" />
         </div>
         <p class="text-gray-500 mt-1">{{ monitor.target }}</p>
         <p class="text-xs text-gray-400 mt-1">
