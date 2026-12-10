@@ -295,7 +295,8 @@ async function createMonitorViaBot(name: string): Promise<any> {
 async function requestRemoval(monitor: any): Promise<any> {
   const baseline = await mockCallCount('sendMessage');
   await sendUserMessage(`/remove ${monitor.id}`, ADMIN_TG_ID);
-  return waitForReply(ADMIN_TG_ID, new RegExp(`#${monitor.id}\\b`), {
+  // The /add acknowledgement can arrive after the monitor is visible in SQLite.
+  return waitForReply(ADMIN_TG_ID, new RegExp(`Delete monitor\\?[\\s\\S]*#${monitor.id}\\b`), {
     baseline,
     label: `/remove confirmation for #${monitor.id}`,
   });
@@ -524,13 +525,7 @@ describe('Telegram bot E2E (real server + mock Bot API)', () => {
     const monitor = getMonitorByName('E2E-Monitor');
     expect(monitor).toBeTruthy();
 
-    const baseline = await mockCallCount('sendMessage');
-    await sendUserMessage(`/remove ${monitor.id}`, ADMIN_TG_ID);
-
-    const confirmation = await waitForReply(ADMIN_TG_ID, new RegExp(`#${monitor.id}\\b`), {
-      baseline,
-      label: '/remove confirmation message',
-    });
+    const confirmation = await requestRemoval(monitor);
 
     // Confirmation keyboard with a delete callback is required.
     const buttons = inlineButtons(confirmation);
