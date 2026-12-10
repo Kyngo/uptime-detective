@@ -25,7 +25,8 @@ vi.mock('undici', () => ({
   fetch: vi.fn(),
 }));
 
-import { isPrivateIp, performHttpCheck } from '../../src/services/checker/http.js';
+import { performHttpCheck } from '../../src/services/checker/http.js';
+import { isPrivateIp } from '../../src/services/outbound-network.js';
 import { lookup } from 'node:dns';
 import { fetch as undiciFetch, buildConnector } from 'undici';
 import type { Monitor } from '@uptime-detective/shared';

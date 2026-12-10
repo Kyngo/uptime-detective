@@ -1,6 +1,7 @@
 import net from 'net';
 import type { Monitor } from '@uptime-detective/shared';
 import type { CheckResult } from './http.js';
+import { resolveDestination } from '../outbound-network.js';
 import { processCheckResult } from './shared.js';
 
 export async function performTcpCheck(monitor: Monitor): Promise<CheckResult> {
@@ -9,6 +10,17 @@ export async function performTcpCheck(monitor: Monitor): Promise<CheckResult> {
   const parts = target.split('/')[0].split(':');
   const host = parts[0];
   const port = config.port || parseInt(parts[1] || '80', 10);
+
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { status: 0, response_time: null, status_code: null, message: 'Invalid TCP target' };
+  }
+
+  let address: string;
+  try {
+    address = await resolveDestination(host);
+  } catch (error) {
+    return { status: 0, response_time: null, status_code: null, message: (error as Error).message };
+  }
 
   const startTime = Date.now();
 
@@ -20,7 +32,7 @@ export async function performTcpCheck(monitor: Monitor): Promise<CheckResult> {
       resolve({ status: 0, response_time: Date.now() - startTime, status_code: null, message: `TCP connection timed out after ${monitor.timeout}ms` });
     }, monitor.timeout);
 
-    socket.connect(port, host, () => {
+    socket.connect(port, address, () => {
       clearTimeout(timer);
       socket.destroy();
       resolve({ status: 1, response_time: Date.now() - startTime, status_code: null, message: `Connected to ${host}:${port}` });

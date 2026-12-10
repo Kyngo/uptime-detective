@@ -1,6 +1,7 @@
 import tls from 'tls';
 import type { Monitor } from '@uptime-detective/shared';
 import type { CheckResult } from './http.js';
+import { resolveDestination } from '../outbound-network.js';
 import { processCheckResult } from './shared.js';
 
 export async function performTlsCheck(monitor: Monitor): Promise<CheckResult> {
@@ -10,6 +11,17 @@ export async function performTlsCheck(monitor: Monitor): Promise<CheckResult> {
   const target = monitor.target.replace(/^https?:\/\//, '');
   const [host, portStr] = target.split('/')[0].split(':');
   const port = parseInt(portStr || '443', 10);
+
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { status: 0, response_time: null, status_code: null, message: 'Invalid TLS target' };
+  }
+
+  let address: string;
+  try {
+    address = await resolveDestination(host);
+  } catch (error) {
+    return { status: 0, response_time: null, status_code: null, message: (error as Error).message };
+  }
 
   const startTime = Date.now();
 
@@ -22,7 +34,7 @@ export async function performTlsCheck(monitor: Monitor): Promise<CheckResult> {
       done({ status: 0, response_time: Date.now() - startTime, status_code: null, message: `TLS connection timed out after ${monitor.timeout}ms` });
     }, monitor.timeout);
 
-    const socket = tls.connect({ host, port, servername: host, rejectUnauthorized: false }, () => {
+    const socket = tls.connect({ host: address, port, servername: host, rejectUnauthorized: false }, () => {
       clearTimeout(timer);
       const responseTime = Date.now() - startTime;
       const cert = socket.getPeerCertificate();
@@ -42,15 +54,16 @@ export async function performTlsCheck(monitor: Monitor): Promise<CheckResult> {
       const authError = socket.authorizationError;
       socket.destroy();
 
-      if (daysUntilExpiry < 0) {
+      if (!authorized) {
+        done({ status: 0, response_time: responseTime, status_code: null, message: `Certificate validation failed: ${authError}` });
+      } else if (daysUntilExpiry < 0) {
         done({ status: 0, response_time: responseTime, status_code: null, message: `Certificate expired ${Math.abs(daysUntilExpiry)} days ago (${validTo.toISOString().split('T')[0]})` });
       } else if (now < validFrom) {
         done({ status: 0, response_time: responseTime, status_code: null, message: `Certificate not yet valid (starts ${validFrom.toISOString().split('T')[0]})` });
       } else if (daysUntilExpiry <= warningDays) {
         done({ status: 2, response_time: responseTime, status_code: null, message: `Certificate expires in ${daysUntilExpiry} days (${validTo.toISOString().split('T')[0]}) | Issuer: ${cert.issuer?.O || cert.issuer?.CN || 'Unknown'}` });
       } else {
-        const chainInfo = authorized ? 'Chain valid' : `Chain issue: ${authError}`;
-        done({ status: 1, response_time: responseTime, status_code: null, message: `Expires in ${daysUntilExpiry}d (${validTo.toISOString().split('T')[0]}) | Issuer: ${cert.issuer?.O || cert.issuer?.CN || 'Unknown'} | ${chainInfo}` });
+        done({ status: 1, response_time: responseTime, status_code: null, message: `Expires in ${daysUntilExpiry}d (${validTo.toISOString().split('T')[0]}) | Issuer: ${cert.issuer?.O || cert.issuer?.CN || 'Unknown'} | Chain valid` });
       }
     });
 

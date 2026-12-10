@@ -1,13 +1,15 @@
 import { Router } from 'express';
+import type { Monitor } from '@uptime-detective/shared';
 import { getDb } from '../db/connection.js';
 import { parseTimestamp, sqliteTimestamp } from '../services/timestamps.js';
 import { getDailyCheckTotals } from '../services/check-retention.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import {
   createMonitor,
   deleteMonitor,
   getMonitorWithStatus,
   listMonitorsWithStatus,
+  rotateHeartbeatToken,
   setMonitorActive,
   updateMonitor,
   validateCreateMonitorInput,
@@ -19,6 +21,19 @@ export const monitorsRouter = Router();
 // All monitor routes require authentication
 monitorsRouter.use('/monitors', authMiddleware);
 
+function redactMonitor<T extends Monitor>(monitor: T): T {
+  return { ...monitor, config: {}, heartbeat_token: null };
+}
+
+monitorsRouter.post('/monitors/:id/heartbeat-token', requireAdmin, (req, res) => {
+  const token = rotateHeartbeatToken(Number(req.params.id));
+  if (!token) {
+    res.status(404).json({ error: 'Heartbeat monitor not found' });
+    return;
+  }
+  res.set('Cache-Control', 'no-store').json({ heartbeat_token: token });
+});
+
 // GET /api/v1/monitors
 monitorsRouter.get('/monitors', (req, res) => {
   const { group_id, tag, active } = req.query;
@@ -29,7 +44,7 @@ monitorsRouter.get('/monitors', (req, res) => {
     active: active !== undefined ? active === 'true' : undefined,
   });
 
-  res.json(monitors);
+  res.json(req.user!.role === 'admin' ? monitors : monitors.map(redactMonitor));
 });
 
 // GET /api/v1/monitors/:id
@@ -39,11 +54,11 @@ monitorsRouter.get('/monitors/:id', (req, res) => {
     res.status(404).json({ error: 'Monitor not found' });
     return;
   }
-  res.json(monitor);
+  res.json(req.user!.role === 'admin' ? monitor : redactMonitor(monitor));
 });
 
 // POST /api/v1/monitors
-monitorsRouter.post('/monitors', (req, res) => {
+monitorsRouter.post('/monitors', requireAdmin, (req, res) => {
   const validationError = validateCreateMonitorInput(req.body || {});
   if (validationError) {
     res.status(400).json({ error: validationError });
@@ -55,7 +70,7 @@ monitorsRouter.post('/monitors', (req, res) => {
 });
 
 // PUT /api/v1/monitors/:id
-monitorsRouter.put('/monitors/:id', (req, res) => {
+monitorsRouter.put('/monitors/:id', requireAdmin, (req, res) => {
   const validationError = validateUpdateMonitorInput(req.body);
   if (validationError) {
     res.status(400).json({ error: validationError });
@@ -70,7 +85,7 @@ monitorsRouter.put('/monitors/:id', (req, res) => {
 });
 
 // DELETE /api/v1/monitors/:id
-monitorsRouter.delete('/monitors/:id', (req, res) => {
+monitorsRouter.delete('/monitors/:id', requireAdmin, (req, res) => {
   const deleted = deleteMonitor(Number(req.params.id));
   if (!deleted) {
     res.status(404).json({ error: 'Monitor not found' });
@@ -80,7 +95,7 @@ monitorsRouter.delete('/monitors/:id', (req, res) => {
 });
 
 // POST /api/v1/monitors/:id/pause
-monitorsRouter.post('/monitors/:id/pause', (req, res) => {
+monitorsRouter.post('/monitors/:id/pause', requireAdmin, (req, res) => {
   const monitor = setMonitorActive(Number(req.params.id), false);
   if (!monitor) {
     res.status(404).json({ error: 'Monitor not found' });
@@ -90,7 +105,7 @@ monitorsRouter.post('/monitors/:id/pause', (req, res) => {
 });
 
 // POST /api/v1/monitors/:id/resume
-monitorsRouter.post('/monitors/:id/resume', (req, res) => {
+monitorsRouter.post('/monitors/:id/resume', requireAdmin, (req, res) => {
   const monitor = setMonitorActive(Number(req.params.id), true);
   if (!monitor) {
     res.status(404).json({ error: 'Monitor not found' });

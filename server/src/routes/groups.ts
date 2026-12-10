@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getDb } from '../db/connection.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 
 export const groupsRouter = Router();
 groupsRouter.use(authMiddleware);
@@ -41,7 +41,7 @@ groupsRouter.get('/groups/:id', (req, res) => {
 });
 
 // POST /api/v1/groups
-groupsRouter.post('/groups', (req, res) => {
+groupsRouter.post('/groups', requireAdmin, (req, res) => {
   const db = getDb();
   const { name, description, sort_order } = req.body;
 
@@ -61,7 +61,7 @@ groupsRouter.post('/groups', (req, res) => {
 });
 
 // PUT /api/v1/groups/:id
-groupsRouter.put('/groups/:id', (req, res) => {
+groupsRouter.put('/groups/:id', requireAdmin, (req, res) => {
   const db = getDb();
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM groups WHERE id = ?').get(id);
@@ -86,7 +86,7 @@ groupsRouter.put('/groups/:id', (req, res) => {
 });
 
 // DELETE /api/v1/groups/:id
-groupsRouter.delete('/groups/:id', (req, res) => {
+groupsRouter.delete('/groups/:id', requireAdmin, (req, res) => {
   const db = getDb();
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT id FROM groups WHERE id = ?').get(id);
@@ -136,7 +136,7 @@ groupsRouter.get('/available-monitors', (req, res) => {
 });
 
 // POST /api/v1/groups/:id/monitors — add a monitor to this group
-groupsRouter.post('/groups/:id/monitors', (req, res) => {
+groupsRouter.post('/groups/:id/monitors', requireAdmin, (req, res) => {
   const db = getDb();
   const groupId = Number(req.params.id);
   const { monitor_id } = req.body;
@@ -154,7 +154,7 @@ groupsRouter.post('/groups/:id/monitors', (req, res) => {
 });
 
 // DELETE /api/v1/groups/:id/monitors/:monitorId — remove a monitor from this group
-groupsRouter.delete('/groups/:id/monitors/:monitorId', (req, res) => {
+groupsRouter.delete('/groups/:id/monitors/:monitorId', requireAdmin, (req, res) => {
   const db = getDb();
   const groupId = Number(req.params.id);
   const monitorId = Number(req.params.monitorId);

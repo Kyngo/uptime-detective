@@ -114,6 +114,10 @@ async function handleMessageUpdate(message: TelegramMessage): Promise<void> {
     return;
   }
 
+  if (message.chat.type !== 'private') {
+    if (parsed) await sendReply(ctx, 'Open a private chat with this bot to run commands.');
+    return;
+  }
   if (!text) return;
 
   if (parsed) {
@@ -198,7 +202,7 @@ async function handleCallbackUpdate(query: TelegramCallbackQuery): Promise<void>
   const chat = query.message?.chat;
   trackTelegramUser(query.from, chat);
 
-  const allowed = isTelegramUserAllowed(query.from.id);
+  const allowed = (!chat || chat.type === 'private') && isTelegramUserAllowed(query.from.id);
 
   // Telegram requires an answer for every callback query; do it first.
   try {

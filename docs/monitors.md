@@ -151,7 +151,7 @@ curl -s https://your-instance/api/v1/heartbeat/YOUR_TOKEN
 curl -X POST https://your-instance/api/v1/heartbeat/YOUR_TOKEN
 ```
 
-No authentication required — the token itself is the auth.
+The token authenticates the push. Accepted pushes are spaced at least 500 ms apart per monitor. Rotate a leaked token with the administrator-only `POST /api/v1/monitors/:id/heartbeat-token` endpoint, then update the sender with the new URL.
 
 ### Use Cases
 

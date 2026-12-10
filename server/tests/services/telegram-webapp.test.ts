@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import crypto from 'crypto';
-import jwt from 'jsonwebtoken';
+import { authenticateToken, digestApiToken } from '../../src/middleware/auth.js';
 import Database from 'better-sqlite3';
 
 let testDb: Database.Database;
@@ -17,6 +17,8 @@ vi.mock('../../src/db/connection.js', () => ({
   getDb: () => testDb,
 }));
 
+import { allowTelegramUser, denyTelegramUser } from '../../src/services/telegram/allowlist.js';
+import { migrate } from '../../src/db/migrate.js';
 import {
   authenticateTelegramWebApp,
   TelegramWebAppAuthError,
@@ -90,33 +92,7 @@ describe('Telegram Mini App authentication', () => {
     testDb = new Database(':memory:');
     testDb.pragma('journal_mode = WAL');
     testDb.pragma('foreign_keys = ON');
-    testDb.exec(`
-      CREATE TABLE settings (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at TEXT DEFAULT (datetime('now'))
-      );
-      CREATE TABLE users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        role TEXT DEFAULT 'admin' CHECK(role IN ('admin', 'viewer')),
-        api_token TEXT UNIQUE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE TABLE telegram_users (
-        telegram_user_id INTEGER PRIMARY KEY,
-        chat_id INTEGER,
-        username TEXT,
-        first_name TEXT,
-        last_name TEXT,
-        is_allowed INTEGER NOT NULL DEFAULT 0,
-        allowed_by INTEGER,
-        last_seen_at DATETIME,
-        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+    migrate();
   });
 
   afterAll(() => {
@@ -128,8 +104,9 @@ describe('Telegram Mini App authentication', () => {
   });
 
   beforeEach(() => {
-    testDb.exec('DELETE FROM users; DELETE FROM telegram_users; DELETE FROM settings;');
+    testDb.exec('DELETE FROM telegram_webapp_exchanges; DELETE FROM users; DELETE FROM telegram_users; DELETE FROM settings;');
     delete process.env.TELEGRAM_WEBAPP_AUTH_MAX_AGE;
+    testDb.exec("INSERT INTO settings (key, value) VALUES ('telegram_bot_enabled', '1')");
     testDb
       .prepare("INSERT INTO settings (key, value) VALUES ('telegram_bot_token', ?)")
       .run(BOT_TOKEN);
@@ -260,7 +237,7 @@ describe('Telegram Mini App authentication', () => {
       expect(response.user.username).toBe('tg_42');
       expect(response.user.role).toBe('admin');
 
-      const decoded = jwt.verify(response.token, process.env.JWT_SECRET || 'dev-secret-change-me') as any;
+      const decoded = authenticateToken(response.token)!;
       expect(decoded.id).toBe(response.user.id);
       expect(decoded.username).toBe('tg_42');
       expect(decoded.role).toBe('admin');
@@ -277,12 +254,34 @@ describe('Telegram Mini App authentication', () => {
     it('reuses the existing shadow user on repeated logins', async () => {
       allowTelegramId(42, 'alice_tg');
 
-      const first = await authenticateTelegramWebApp(initDataFor());
-      const second = await authenticateTelegramWebApp(initDataFor());
+      const initial = initDataFor();
+      const first = await authenticateTelegramWebApp(initial);
+      expect((await captureAuthError(initial)).message).toContain('already used');
+      const second = await authenticateTelegramWebApp(initDataFor({ query_id: 'another-session' }));
 
       expect(second.user.id).toBe(first.user.id);
       const count = testDb.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number };
       expect(count.count).toBe(1);
+    });
+
+    it('keeps previously issued credentials invalid after an account is re-allowed', async () => {
+      allowTelegramId(42, 'alice_tg');
+      const session = await authenticateTelegramWebApp(initDataFor());
+      const apiToken = 'ud_test_credential';
+      testDb.prepare('UPDATE users SET api_token = ? WHERE id = ?')
+        .run(digestApiToken(apiToken), session.user.id);
+      expect(authenticateToken(apiToken)?.id).toBe(session.user.id);
+
+      denyTelegramUser(42);
+      allowTelegramUser(42);
+      expect(authenticateToken(session.token)).toBeUndefined();
+      expect(authenticateToken(apiToken)).toBeUndefined();
+    });
+
+    it('rejects Mini App sign-in when the bot is disabled', async () => {
+      allowTelegramId(42, 'alice_tg');
+      testDb.exec("UPDATE settings SET value = '0' WHERE key = 'telegram_bot_enabled'");
+      expect((await captureAuthError(initDataFor())).status).toBe(403);
     });
 
     it('rejects a valid signature from a Telegram user who is not allowed (403)', async () => {

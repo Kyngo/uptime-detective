@@ -34,6 +34,7 @@ const schedulerMock = vi.hoisted(() => ({
 vi.mock('../../src/services/scheduler.js', () => schedulerMock);
 
 vi.mock('../../src/socket.js', () => ({
+  disconnectInvalidSockets: vi.fn(),
   getIO: () => {
     throw new Error('Socket.IO not initialized');
   },
@@ -123,6 +124,7 @@ const MONITORS_SCHEMA = `
     value TEXT NOT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE users (telegram_user_id INTEGER, session_version INTEGER, api_token TEXT);
   CREATE TABLE telegram_users (
     telegram_user_id INTEGER PRIMARY KEY,
     chat_id INTEGER,

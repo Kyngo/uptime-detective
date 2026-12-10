@@ -25,7 +25,7 @@ services:
     container_name: uptime-detective
     restart: unless-stopped
     ports:
-      - "3300:3300"
+      - "127.0.0.1:3300:3300"
     volumes:
       - uptime-data:/app/data
     tmpfs:
@@ -35,6 +35,7 @@ services:
       - NODE_ENV=production
       - PORT=3300
       - HOST=0.0.0.0
+      - TRUST_PROXY=${TRUST_PROXY:-}
       - DB_PATH=/app/data/uptime-detective.db
       - JWT_SECRET=${JWT_SECRET:-please-change-this-secret}
       - SESSION_EXPIRY=${SESSION_EXPIRY:-7d}
@@ -49,7 +50,7 @@ services:
       - TELEGRAM_ADMIN_USER_IDS=${TELEGRAM_ADMIN_USER_IDS:-}
       - TELEGRAM_API_BASE_URL=${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
       - TELEGRAM_WEBAPP_URL=${TELEGRAM_WEBAPP_URL:-}
-      - TELEGRAM_WEBAPP_AUTH_MAX_AGE=${TELEGRAM_WEBAPP_AUTH_MAX_AGE:-86400}
+      - TELEGRAM_WEBAPP_AUTH_MAX_AGE=${TELEGRAM_WEBAPP_AUTH_MAX_AGE:-300}
     cap_drop:
       - ALL
     cap_add:
@@ -107,7 +108,11 @@ docker compose down -v
 
 ### Reverse Proxy
 
-For production with HTTPS, place behind a reverse proxy:
+Terminate HTTPS at a reverse proxy. The Compose example publishes the application port on host loopback so the proxy can forward to it without exposing a direct HTTP entry point.
+
+Set `TRUST_PROXY` to the IP or CIDR of the immediate proxy as seen by the application. For Nginx running on the same host as a native Uptime Detective process, use `127.0.0.1`. For Docker deployments, use the proxy's address on the application-facing network. A Docker bridge may present the gateway address instead of host loopback.
+
+Upgrading to the revocable session schema signs existing browser sessions out. Existing local API tokens are migrated to digests and continue to work. Legacy Telegram API tokens must be regenerated after signing in through the Mini App.
 
 **Nginx example:**
 

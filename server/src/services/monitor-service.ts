@@ -265,6 +265,13 @@ export function createMonitor(input: CreateMonitorRequest): Monitor {
   return monitor;
 }
 
+export function rotateHeartbeatToken(id: number): string | null {
+  const token = crypto.randomBytes(16).toString('hex');
+  const { changes } = getDb().prepare("UPDATE monitors SET heartbeat_token = ?, updated_at = datetime('now') WHERE id = ? AND type = 'heartbeat'")
+    .run(token, id);
+  return changes ? token : null;
+}
+
 export function updateMonitor(id: number, input: UpdateMonitorRequest): Monitor | null {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any;

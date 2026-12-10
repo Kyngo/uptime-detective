@@ -9,9 +9,10 @@
  * Rate limit: one ping per user every 3 seconds.
  */
 import type { Monitor, MonitorType } from '@uptime-detective/shared';
-import { lookup } from 'dns/promises';
+import { isIP } from 'node:net';
+import { allowPrivateDestinations, isPrivateIp, resolveDestination } from '../../outbound-network.js';
 import { performDnsCheck } from '../../checker/dns.js';
-import { isPrivateIp, performHttpCheck, type CheckResult } from '../../checker/http.js';
+import { performHttpCheck, type CheckResult } from '../../checker/http.js';
 import { performIcmpCheck } from '../../checker/icmp.js';
 import { performTcpCheck } from '../../checker/tcp.js';
 import { performTlsCheck } from '../../checker/tls.js';
@@ -90,10 +91,9 @@ const PRIVATE_TARGET_MESSAGE =
 
 /** Extract the host part from a normalized ping target. */
 function pingTargetHost(target: PingTarget): string {
-  return target.target
-    .replace(/^[a-z]+:\/\//i, '')
-    .split('/')[0]
-    .split(':')[0];
+  const hostAndPort = target.target.split('/')[0];
+  if (hostAndPort.startsWith('[')) return hostAndPort.slice(1, hostAndPort.indexOf(']'));
+  return isIP(hostAndPort) ? hostAndPort : hostAndPort.split(':')[0];
 }
 
 /**
@@ -103,23 +103,15 @@ function pingTargetHost(target: PingTarget): string {
 export async function validatePingTargetAddress(
   target: PingTarget
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (target.type === 'http') return { ok: true };
-  if (process.env.ALLOW_PRIVATE_IPS === 'true') return { ok: true };
-
+  if (target.type === 'http' || allowPrivateDestinations()) return { ok: true };
   const host = pingTargetHost(target);
-  if (!host) return { ok: true };
-
-  if (isPrivateIp(host)) return { ok: false, error: PRIVATE_TARGET_MESSAGE };
-
+  if (!host || (isIP(host) && isPrivateIp(host))) return { ok: false, error: PRIVATE_TARGET_MESSAGE };
   try {
-    const { address } = await lookup(host);
-    if (isPrivateIp(address)) return { ok: false, error: PRIVATE_TARGET_MESSAGE };
-  } catch {
-    // DNS failure is reported by the check itself; do not block it here.
+    await resolveDestination(host);
     return { ok: true };
+  } catch {
+    return { ok: false, error: PRIVATE_TARGET_MESSAGE };
   }
-
-  return { ok: true };
 }
 
 function syntheticMonitor(type: MonitorType, target: string): Monitor {

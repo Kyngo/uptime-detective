@@ -23,7 +23,7 @@ import { bootstrapTelegramAdmins } from './services/telegram/allowlist.js';
 import { startTelegramBot, stopTelegramBot } from './services/telegram/bot.js';
 
 const PORT = parseInt(process.env.PORT || '3300', 10);
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 
 // Security: Refuse to start with known-insecure JWT secrets in production
 const KNOWN_INSECURE_SECRETS = [
@@ -35,13 +35,16 @@ const KNOWN_INSECURE_SECRETS = [
 
 function validateJwtSecret(): void {
   const secret = process.env.JWT_SECRET;
-  if (!secret || KNOWN_INSECURE_SECRETS.includes(secret)) {
-    if (process.env.NODE_ENV === 'production') {
-      console.error('[FATAL] JWT_SECRET is not set or uses a known default value.');
+  const localHost = ['127.0.0.1', '::1', 'localhost'].includes(HOST);
+  const knownDefault = secret && KNOWN_INSECURE_SECRETS.includes(secret.trim());
+  if (!secret || knownDefault || secret.trim().length < 32) {
+    if (process.env.NODE_ENV === 'production' || !localHost) {
+      console.error('[FATAL] JWT_SECRET must be a strong, random secret of at least 32 characters.');
       console.error('[FATAL] Set a strong, random JWT_SECRET environment variable before running in production.');
       process.exit(1);
     }
-    console.warn('[WARN] JWT_SECRET is not set or uses a default — acceptable in development only.');
+    delete process.env.JWT_SECRET;
+    console.warn('[WARN] Use a strong JWT_SECRET to keep development sessions across restarts.');
   }
 }
 

@@ -13,7 +13,8 @@ cp .env.example .env
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `3300` | HTTP server port |
-| `HOST` | `0.0.0.0` | Bind address |
+| `HOST` | `127.0.0.1` in development, `0.0.0.0` in production | Bind address |
+| `TRUST_PROXY` | Unset | Comma-separated addresses or CIDRs of trusted reverse proxies |
 | `NODE_ENV` | `development` | `development` or `production` |
 
 ### Database
@@ -29,11 +30,11 @@ The directory is created automatically if it doesn't exist. Relative paths resol
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `JWT_SECRET` | `change-me-to-a-random-string` | JWT signing secret |
+| `JWT_SECRET` | Generated for local development | JWT signing secret |
 | `SESSION_EXPIRY` | `7d` | JWT token expiry (e.g. `1h`, `7d`, `30d`) |
 | `SETUP_TOKEN` | Generated at startup | Code required to complete first-run setup. For an unconfigured database, the server prints its generated code in the startup logs. |
 
-**Production requirement:** The server refuses to start in `NODE_ENV=production` with a known-insecure `JWT_SECRET`. Generate a strong one:
+Production and non-loopback deployments require a random signing secret at least 32 characters long. Generate one with the following command.
 
 ```bash
 openssl rand -base64 32
@@ -43,9 +44,9 @@ openssl rand -base64 32
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ALLOW_PRIVATE_IPS` | `false` | Allow checking private/internal IPs (192.168.x, 10.x, 172.16.x) from HTTP monitors and from the bot's `/ping` command |
+| `ALLOW_PRIVATE_IPS` | `false` | Allow private/internal destinations for monitors, Telegram `/ping`, and configurable notification transports |
 
-When unset (default) or `false`, HTTP checks and bot `/ping` targets that resolve to loopback, private, link-local or cloud-metadata addresses are refused (SSRF protection). Set `ALLOW_PRIVATE_IPS=true` for self-hosted instances that monitor internal services. HTTP checks apply the address policy to their outbound connections, including redirects.
+When unset (default) or `false`, monitors and configurable HTTP, DNS and SMTP transports refuse connections to loopback, private, link-local and other reserved addresses. Set `ALLOW_PRIVATE_IPS=true` if you monitor internal services or use internal notification transports. HTTP monitors check destinations on every connection, including redirects. Notification webhooks require the final URL and reject redirects.
 
 ### Email (SMTP)
 
@@ -66,11 +67,11 @@ The Telegram bot is optional. Every variable below can also be set from the web 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `TELEGRAM_BOT_TOKEN` | — | Bot token from [@BotFather](https://t.me/BotFather). Overrides the token saved in the database; while set, the API cannot change or clear the token. A configured token is also what notification channels need. |
-| `TELEGRAM_BOT_ENABLED` | `true` | Set to `false` (or `0`) to disable chat control: the long-polling bot does not start and commands are not handled. Notifications still work as long as a bot token is configured — the enable flag only controls polling. |
-| `TELEGRAM_ADMIN_USER_IDS` | — | Comma-separated Telegram user IDs to allow automatically when the server starts (bootstrap allow list). |
+| `TELEGRAM_BOT_ENABLED` | `true` | Set to `false` (or `0`) to disable chat control: the long-polling bot does not start and commands are not handled. Notifications still work as long as a bot token is configured — the flag controls polling and Mini App authentication. |
+| `TELEGRAM_ADMIN_USER_IDS` | — | Comma-separated Telegram user IDs to allow on first encounter at startup (bootstrap allow list). |
 | `TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Telegram Bot API base URL. Only change this for tests or a self-hosted Bot API server. |
 | `TELEGRAM_WEBAPP_URL` | — | Public HTTPS URL of this instance for the [Telegram Mini App](./telegram.md#telegram-mini-app). Must use `https://` (validated). Wins over the web UI setting. |
-| `TELEGRAM_WEBAPP_AUTH_MAX_AGE` | `86400` | Maximum age in seconds of Mini App `initData` (default 24 hours). |
+| `TELEGRAM_WEBAPP_AUTH_MAX_AGE` | `300` | Maximum age in seconds of Mini App `initData` (five minutes by default, capped at 24 hours). |
 | `APP_URL` | — | Public base URL of the instance (e.g. `https://status.example.com`). Used for monitor links in Telegram notifications and to make heartbeat URLs absolute in the bot's `/info` reply. |
 
 ```bash
@@ -92,7 +93,7 @@ On startup, the server checks `JWT_SECRET` against a list of known defaults:
 - `dev-secret-change-me`
 - `please-change-this-secret`
 
-In development, this produces a warning. In production (`NODE_ENV=production`), the server exits immediately.
+A known default is replaced with an ephemeral key in loopback-only development. Production and other bind addresses reject invalid keys at startup.
 
 ### Content Security Policy
 
@@ -138,7 +139,7 @@ environment:
   - TELEGRAM_ADMIN_USER_IDS=${TELEGRAM_ADMIN_USER_IDS:-}
   - TELEGRAM_API_BASE_URL=${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
   - TELEGRAM_WEBAPP_URL=${TELEGRAM_WEBAPP_URL:-}
-  - TELEGRAM_WEBAPP_AUTH_MAX_AGE=${TELEGRAM_WEBAPP_AUTH_MAX_AGE:-86400}
+  - TELEGRAM_WEBAPP_AUTH_MAX_AGE=${TELEGRAM_WEBAPP_AUTH_MAX_AGE:-300}
 ```
 
 Variables with `${VAR:-default}` syntax pull from the host environment or use the default. Set them in a `.env` file alongside `docker-compose.yml` or export them in your shell.

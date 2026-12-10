@@ -15,6 +15,7 @@ export const heartbeatRouter = Router();
  */
 const receiveHeartbeat: RequestHandler<{ token: string }> = (req, res) => {
   const { token } = req.params;
+  res.set('Cache-Control', 'no-store');
 
   const db = getDb();
   const row = db
@@ -33,8 +34,10 @@ const receiveHeartbeat: RequestHandler<{ token: string }> = (req, res) => {
     active: Boolean(row.active),
   };
 
-  // Record the heartbeat
-  if (monitor.active && req.method !== 'HEAD') recordHeartbeat(monitor);
+  if (monitor.active && req.method !== 'HEAD' && !recordHeartbeat(monitor)) {
+    res.set('Retry-After', '1').status(429).json({ error: 'Heartbeat received too recently' });
+    return;
+  }
 
   res.json({ ok: true, msg: 'Heartbeat received' });
 };

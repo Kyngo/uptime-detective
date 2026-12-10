@@ -22,13 +22,14 @@ function mockRes(): Response {
 }
 
 describe('Auth Middleware', () => {
-  const secret = 'dev-secret-change-me';
+  const secret = 'unit-test-secret';
   let next: NextFunction;
 
   beforeEach(() => {
     vi.clearAllMocks();
     next = vi.fn();
-    delete process.env.JWT_SECRET;
+    process.env.JWT_SECRET = secret;
+    mockDbGet.mockReturnValue({ id: 1, username: 'admin', role: 'admin', session_version: 0, telegram_user_id: null });
     delete process.env.SESSION_EXPIRY;
   });
 
@@ -41,7 +42,7 @@ describe('Auth Middleware', () => {
     });
 
     it('authenticates valid JWT with Bearer prefix', () => {
-      const token = jwt.sign({ id: 1, username: 'admin', role: 'admin' }, secret);
+      const token = jwt.sign({ id: 1, username: 'admin', role: 'admin', version: 0 }, secret, { expiresIn: '1h' });
       const req = mockReq({ authorization: `Bearer ${token}` }); const res = mockRes();
       authMiddleware(req, res, next);
       expect(next).toHaveBeenCalled();
@@ -49,15 +50,15 @@ describe('Auth Middleware', () => {
     });
 
     it('authenticates valid JWT without Bearer prefix', () => {
-      const token = jwt.sign({ id: 1, username: 'admin', role: 'admin' }, secret);
+      const token = jwt.sign({ id: 1, username: 'admin', role: 'admin', version: 0 }, secret, { expiresIn: '1h' });
       const req = mockReq({ authorization: token }); const res = mockRes();
       authMiddleware(req, res, next);
       expect(next).toHaveBeenCalled();
     });
 
-    it('falls back to API token when JWT invalid', () => {
-      mockDbGet.mockReturnValue({ id: 2, username: 'api', role: 'viewer' });
-      const req = mockReq({ authorization: 'Bearer bad-jwt' }); const res = mockRes();
+    it('authenticates API tokens against their stored digest', () => {
+      mockDbGet.mockReturnValue({ id: 2, username: 'api', role: 'viewer', telegram_user_id: null });
+      const req = mockReq({ authorization: 'Bearer ud_unit_test_token' }); const res = mockRes();
       authMiddleware(req, res, next);
       expect(next).toHaveBeenCalled();
       expect(req.user).toMatchObject({ id: 2, username: 'api' });

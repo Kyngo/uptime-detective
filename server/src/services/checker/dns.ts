@@ -1,4 +1,6 @@
 import { Resolver } from 'dns/promises';
+import { isIP } from 'node:net';
+import { allowPrivateDestinations, isPrivateIp } from '../outbound-network.js';
 import type { Monitor } from '@uptime-detective/shared';
 import type { CheckResult } from './http.js';
 import { processCheckResult } from './shared.js';
@@ -10,13 +12,21 @@ export async function performDnsCheck(monitor: Monitor): Promise<CheckResult> {
   const host = monitor.target.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
 
   const resolver = new Resolver();
-  resolver.setServers(config.dns_resolver ? [config.dns_resolver] : ['8.8.8.8', '1.1.1.1']);
 
   const startTime = Date.now();
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    resolver.setServers(config.dns_resolver ? [config.dns_resolver] : ['8.8.8.8', '1.1.1.1']);
+    for (const server of resolver.getServers()) {
+      const address = isIP(server) ? server
+        : server.startsWith('[') ? server.slice(1, server.indexOf(']')) : server.split(':')[0];
+      if (!allowPrivateDestinations() && isPrivateIp(address)) {
+        return { status: 0, response_time: null, status_code: null, message: 'Blocked private DNS resolver' };
+      }
+    }
     const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`DNS timeout after ${monitor.timeout}ms`)), monitor.timeout)
+      timer = setTimeout(() => reject(new Error(`DNS timeout after ${monitor.timeout}ms`)), monitor.timeout)
     );
     const records = await Promise.race([resolveDns(resolver, host, recordType), timeoutPromise]);
     const responseTime = Date.now() - startTime;
@@ -30,6 +40,9 @@ export async function performDnsCheck(monitor: Monitor): Promise<CheckResult> {
     return { status: 1, response_time: responseTime, status_code: null, message: `Resolved: ${resolved.join(', ')}` };
   } catch (err: any) {
     return { status: 0, response_time: Date.now() - startTime, status_code: null, message: err.message || 'DNS resolution failed' };
+  } finally {
+    clearTimeout(timer);
+    resolver.cancel();
   }
 }
 

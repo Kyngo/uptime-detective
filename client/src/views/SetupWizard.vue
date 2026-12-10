@@ -62,7 +62,7 @@ const step1Valid = computed(() => {
   return (
     username.value.length >= 3 &&
     setupCode.value.trim().length > 0 &&
-    password.value.length >= 6 &&
+    password.value.length >= 12 &&
     password.value === confirmPassword.value
   );
 });
@@ -216,8 +216,8 @@ async function completeSetup() {
                 class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-transparent"
                 placeholder="••••••••"
               />
-              <p v-if="password.length > 0 && password.length < 6" class="mt-1 text-xs text-red-500">
-                Must be at least 6 characters
+              <p v-if="password.length > 0 && password.length < 12" class="mt-1 text-xs text-red-500">
+                Must be at least 12 characters
               </p>
             </div>
 

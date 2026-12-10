@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getDb } from '../db/connection.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 
 export const statusPagesRouter = Router();
 statusPagesRouter.use(authMiddleware);
@@ -50,7 +50,7 @@ statusPagesRouter.get('/status-pages/:id', (req, res) => {
 });
 
 // POST /api/v1/status-pages
-statusPagesRouter.post('/status-pages', (req, res) => {
+statusPagesRouter.post('/status-pages', requireAdmin, (req, res) => {
   const db = getDb();
   const { title, description, logo_url, custom_css, is_public, show_powered_by } = req.body;
 
@@ -70,7 +70,7 @@ statusPagesRouter.post('/status-pages', (req, res) => {
 });
 
 // PUT /api/v1/status-pages/:id
-statusPagesRouter.put('/status-pages/:id', (req, res) => {
+statusPagesRouter.put('/status-pages/:id', requireAdmin, (req, res) => {
   const db = getDb();
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM status_pages WHERE id = ?').get(id) as any;
@@ -104,7 +104,7 @@ statusPagesRouter.put('/status-pages/:id', (req, res) => {
 });
 
 // DELETE /api/v1/status-pages/:id
-statusPagesRouter.delete('/status-pages/:id', (req, res) => {
+statusPagesRouter.delete('/status-pages/:id', requireAdmin, (req, res) => {
   const db = getDb();
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT id FROM status_pages WHERE id = ?').get(id);
@@ -115,7 +115,7 @@ statusPagesRouter.delete('/status-pages/:id', (req, res) => {
 });
 
 // POST /api/v1/status-pages/:id/items — add a group or monitor to the page
-statusPagesRouter.post('/status-pages/:id/items', (req, res) => {
+statusPagesRouter.post('/status-pages/:id/items', requireAdmin, (req, res) => {
   const db = getDb();
   const pageId = Number(req.params.id);
   const { group_id, monitor_id, sort_order } = req.body;
@@ -139,7 +139,7 @@ statusPagesRouter.post('/status-pages/:id/items', (req, res) => {
 });
 
 // DELETE /api/v1/status-pages/:id/items/:itemId
-statusPagesRouter.delete('/status-pages/:id/items/:itemId', (req, res) => {
+statusPagesRouter.delete('/status-pages/:id/items/:itemId', requireAdmin, (req, res) => {
   const db = getDb();
   const itemId = Number(req.params.itemId);
 
@@ -151,7 +151,7 @@ statusPagesRouter.delete('/status-pages/:id/items/:itemId', (req, res) => {
 });
 
 // PUT /api/v1/status-pages/:id/items — bulk reorder items
-statusPagesRouter.put('/status-pages/:id/items', (req, res) => {
+statusPagesRouter.put('/status-pages/:id/items', requireAdmin, (req, res) => {
   const db = getDb();
   const pageId = Number(req.params.id);
   const { items } = req.body; // [{id, sort_order}]

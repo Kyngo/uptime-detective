@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import jwt from 'jsonwebtoken';
+import { authenticateToken } from '../middleware/auth.js';
 import { getDailyCheckTotalsForMonitors, type DailyCheckTotal } from '../services/check-retention.js';
 import { getDb } from '../db/connection.js';
 import type { Monitor, MonitorStatus } from '@uptime-detective/shared';
@@ -7,7 +7,6 @@ import { normalizeMonitorStatus } from '../services/checker/thresholds.js';
 
 export const publicStatusRouter = Router();
 
-const JWT_SECRET = () => process.env.JWT_SECRET || 'dev-secret-change-me';
 const HISTORY_DAYS = 90;
 const DAY_MS = 86_400_000;
 
@@ -27,18 +26,7 @@ function isAuthenticated(req: any): boolean {
 
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
 
-  // Try JWT
-  try {
-    jwt.verify(token, JWT_SECRET());
-    return true;
-  } catch {
-    // Not a valid JWT — try API token
-  }
-
-  // Try API token lookup
-  const db = getDb();
-  const user = db.prepare('SELECT id FROM users WHERE api_token = ?').get(token);
-  return !!user;
+  return Boolean(authenticateToken(token));
 }
 
 /**
@@ -59,6 +47,8 @@ publicStatusRouter.get('/status/:slug', (req, res) => {
     res.status(404).json({ error: 'Status page not found' });
     return;
   }
+
+  if (!page.is_public) res.set('Cache-Control', 'private, no-store');
 
   // Get items with their associated data
   const items = db.prepare('SELECT * FROM status_page_items WHERE status_page_id = ? ORDER BY sort_order ASC').all(page.id) as any[];
@@ -134,7 +124,7 @@ function enrichMonitor(db: ReturnType<typeof getDb>, monitor: StatusMonitor, tot
 
   // Recent incidents (last 30 days, resolved)
   const incidents = db.prepare(`
-    SELECT started_at, resolved_at, duration_seconds, cause
+    SELECT started_at, resolved_at, duration_seconds
     FROM incidents WHERE monitor_id = ? AND started_at >= datetime('now', '-30 days')
     ORDER BY started_at DESC LIMIT 10
   `).all(monitor.id);

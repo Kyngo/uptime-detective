@@ -15,6 +15,7 @@ import { setupRouter } from '../../src/routes/setup.js';
 import { monitorsRouter } from '../../src/routes/monitors.js';
 import { heartbeatRouter } from '../../src/routes/heartbeat.js';
 import { notificationsRouter } from '../../src/routes/notifications.js';
+import * as notificationHttp from '../../src/services/notifiers/http.js';
 import { dispatchNotifications, type NotificationPayload } from '../../src/services/notifiers/dispatcher.js';
 import { maintenanceRouter } from '../../src/routes/maintenance.js';
 import { publicStatusRouter } from '../../src/routes/public-status.js';
@@ -33,6 +34,7 @@ function app() {
 }
 
 function admin() {
+  db.exec("INSERT OR IGNORE INTO users (id, username, password_hash) VALUES (1, 'admin', 'test')");
   return `Bearer ${signToken({ id: 1, username: 'admin', role: 'admin' })}`;
 }
 
@@ -57,7 +59,7 @@ describe('Monitor and setup regressions', () => {
         ('Slack A', 'slack', '{"webhook_url":"https://example.com/a"}', 1),
         ('Slack B', 'slack', '{"webhook_url":"https://example.com/b"}', 1);
     `);
-    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('OK'));
+    const send = vi.spyOn(notificationHttp, 'postNotification').mockResolvedValue(200);
     const api = request(app());
     const path = '/api/v1/notifications/1/monitor-mutes';
     const setting = `${path}/${monitor.id}`;
@@ -81,6 +83,24 @@ describe('Monitor and setup regressions', () => {
     await api.put(setting).set('Authorization', admin()).send({ muted: false }).expect(200);
     await dispatchNotifications(monitor, payload);
     expect(send.mock.calls.map(([url]) => url)).toEqual(['https://example.com/a']);
+  });
+
+  it('keeps monitor credentials and notification settings behind admin permissions', async () => {
+    db.exec("INSERT INTO users (id, username, password_hash, role) VALUES (2, 'viewer', 'test', 'viewer')");
+    const viewer = `Bearer ${signToken({ id: 2, username: 'viewer', role: 'viewer' })}`;
+    const api = request(app());
+    const monitor = createMonitor({ name: 'Backup', target: 'backup', type: 'heartbeat', active: false });
+    const path = `/api/v1/monitors/${monitor.id}`;
+    const read = await api.get(path).set('Authorization', viewer).expect(200);
+    expect(read.body.heartbeat_token).toBeNull();
+    await api.post(`${path}/heartbeat-token`).set('Authorization', viewer).expect(403);
+    await api.delete(path).set('Authorization', viewer).expect(403);
+    await api.get('/api/v1/notifications').set('Authorization', viewer).expect(403);
+
+    const rotated = await api.post(`${path}/heartbeat-token`).set('Authorization', admin()).expect(200);
+    expect(rotated.body.heartbeat_token).not.toBe(monitor.heartbeat_token);
+    await api.post(`/api/v1/heartbeat/${monitor.heartbeat_token}`).expect(404);
+    await api.post(`/api/v1/heartbeat/${rotated.body.heartbeat_token}`).expect(200);
   });
 
   it('labels recent recurring outages while retaining the confirmed status', async () => {
@@ -166,6 +186,7 @@ describe('Monitor and setup regressions', () => {
 
     const url = `/api/v1/heartbeat/${created.heartbeat_token}`;
     await api.post(url).expect(200);
+    await api.post(url).expect(429);
     clock.mockReturnValue(started + 180_000);
     await executeHeartbeatCheck(created);
     expect(getMonitor(created.id)?.status).toBe('down');
@@ -248,7 +269,7 @@ describe('Monitor and setup regressions', () => {
       DROP INDEX idx_incidents_monitor_started;
       ALTER TABLE monitors DROP COLUMN last_heartbeat_at;
       ALTER TABLE maintenance_windows DROP COLUMN timezone;
-      DELETE FROM _migrations WHERE version >= 5;
+      DELETE FROM _migrations WHERE version IN (5, 6, 7);
       INSERT INTO monitors (name, type, target) VALUES ('Heartbeat', 'heartbeat', 'backup');
       INSERT INTO monitors (name, type, target) VALUES ('HTTP', 'http', 'https://example.com');
       INSERT INTO checks (monitor_id, status, message, created_at)

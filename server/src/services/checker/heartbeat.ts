@@ -19,7 +19,15 @@ export async function executeHeartbeatCheck(monitor: Monitor): Promise<void> {
   });
 }
 
-export function recordHeartbeat(monitor: Monitor): void {
-  getDb().prepare('UPDATE monitors SET last_heartbeat_at = ? WHERE id = ?').run(Date.now(), monitor.id);
+export function recordHeartbeat(monitor: Monitor): boolean {
+  const now = Date.now();
+  const updated = getDb().prepare(`
+    UPDATE monitors SET last_heartbeat_at = ?
+    WHERE id = ? AND heartbeat_token = ? AND active = 1
+      AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= ?)
+  `).run(now, monitor.id, monitor.heartbeat_token, now - 500);
+  if (!updated.changes) return false;
+
   processCheckResult(monitor, { status: 1, response_time: null, status_code: null, message: 'Heartbeat received' });
+  return true;
 }
