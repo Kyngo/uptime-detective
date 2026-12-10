@@ -197,7 +197,7 @@ if [[ ! -f "${CONFIG_DIR}/env" ]]; then
 # See .env.example for all available options
 
 PORT=3300
-HOST=0.0.0.0
+HOST=127.0.0.1
 DB_PATH=${DATA_DIR}/${APP_NAME}.db
 JWT_SECRET=${JWT_SECRET}
 SESSION_EXPIRY=7d

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/connection.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { isMaintenanceActive, RECURRENCES, type MaintenanceSchedule } from '../services/maintenance-windows.js';
 import { parseTimestamp } from '../services/timestamps.js';
 
@@ -77,7 +77,7 @@ maintenanceRouter.get('/maintenance/:id', (req, res) => {
   res.json(withMonitors(window));
 });
 
-maintenanceRouter.post('/maintenance', (req, res) => {
+maintenanceRouter.post('/maintenance', requireAdmin, (req, res) => {
   const parsed = maintenanceInput.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message });
@@ -102,7 +102,7 @@ maintenanceRouter.post('/maintenance', (req, res) => {
   res.status(201).json(withMonitors(findWindow(id)!));
 });
 
-maintenanceRouter.put('/maintenance/:id', (req, res) => {
+maintenanceRouter.put('/maintenance/:id', requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   const existing = findWindow(id);
   if (!existing) { res.status(404).json({ error: 'Maintenance window not found' }); return; }
@@ -132,7 +132,7 @@ maintenanceRouter.put('/maintenance/:id', (req, res) => {
   res.json(withMonitors(window));
 });
 
-maintenanceRouter.delete('/maintenance/:id', (req, res) => {
+maintenanceRouter.delete('/maintenance/:id', requireAdmin, (req, res) => {
   const { changes } = getDb().prepare('DELETE FROM maintenance_windows WHERE id = ?').run(Number(req.params.id));
   if (!changes) { res.status(404).json({ error: 'Maintenance window not found' }); return; }
   res.json({ message: 'Maintenance window deleted' });

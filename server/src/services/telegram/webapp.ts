@@ -8,7 +8,7 @@
  *
  * Security notes:
  *  - The HMAC comparison is constant time (`crypto.timingSafeEqual`).
- *  - `initData` ages out (default 24h) to limit replay of stolen payloads.
+ *  - `initData` ages out (default 5 minutes) to limit replay of stolen payloads.
  *  - Only Telegram users present in the bot allow list get a token.
  */
 import crypto from 'crypto';
@@ -31,11 +31,12 @@ export class TelegramWebAppAuthError extends Error {
 }
 
 export type TelegramInitDataValidation =
-  | { ok: true; user: TelegramUserInfo; authDate: number }
+  | { ok: true; user: TelegramUserInfo; authDate: number; digest: string }
   | { ok: false; error: string };
 
-const DEFAULT_AUTH_MAX_AGE_SECONDS = 86_400;
-const MAX_CLOCK_SKEW_SECONDS = 300;
+const DEFAULT_AUTH_MAX_AGE_SECONDS = 300;
+const MAX_AUTH_AGE_SECONDS = 86_400;
+const MAX_CLOCK_SKEW_SECONDS = 60;
 
 interface ShadowUserRow {
   id: number;
@@ -46,8 +47,8 @@ interface ShadowUserRow {
 /** Maximum accepted age of `initData`, in seconds (`TELEGRAM_WEBAPP_AUTH_MAX_AGE`). */
 export function getWebAppAuthMaxAgeSeconds(): number {
   const raw = Number(process.env.TELEGRAM_WEBAPP_AUTH_MAX_AGE);
-  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_AUTH_MAX_AGE_SECONDS;
-  return Math.floor(raw);
+  if (!Number.isSafeInteger(raw) || raw <= 0) return DEFAULT_AUTH_MAX_AGE_SECONDS;
+  return Math.min(raw, MAX_AUTH_AGE_SECONDS);
 }
 
 function hmacSha256Hex(key: Buffer | string, message: string): string {
@@ -92,7 +93,12 @@ export function validateTelegramInitData(
 
   // data_check_string = every field except hash, sorted by key, "key=value" joined by "\n".
   const pairs: [string, string][] = [];
+  const keys = new Set<string>();
   for (const [key, value] of params.entries()) {
+    if (keys.has(key) || !/^[a-z_]+$/.test(key) || /[\r\n]/.test(value)) {
+      return { ok: false, error: 'Malformed Telegram init data' };
+    }
+    keys.add(key);
     if (key !== 'hash') pairs.push([key, value]);
   }
   if (pairs.length === 0) {
@@ -136,7 +142,7 @@ export function validateTelegramInitData(
   }
 
   const id = Number(parsed.id);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isSafeInteger(id) || id <= 0) {
     return { ok: false, error: 'Telegram init data has an invalid user id' };
   }
   if (parsed.is_bot === true) {
@@ -152,61 +158,24 @@ export function validateTelegramInitData(
   if (typeof parsed.username === 'string') user.username = parsed.username;
   if (typeof parsed.language_code === 'string') user.language_code = parsed.language_code;
 
-  return { ok: true, user, authDate };
+  return { ok: true, user, authDate, digest: computedHash };
 }
 
-/**
- * Find the local shadow user for a Telegram account: `tg_<id>` (or a previously
- * suffixed variant if the base username was taken by another row).
- */
-function findShadowUser(telegramUserId: number): ShadowUserRow | null {
-  const db = getDb();
-  const base = `tg_${telegramUserId}`;
-  const exact = db
-    .prepare('SELECT id, username, role FROM users WHERE username = ?')
-    .get(base) as ShadowUserRow | undefined;
-  if (exact) return exact;
-
-  const suffixed = db
-    .prepare("SELECT id, username, role FROM users WHERE username LIKE ? ESCAPE '\\' ORDER BY id ASC LIMIT 1")
-    .get(`tg\\_${telegramUserId}\\_%`) as ShadowUserRow | undefined;
-  return suffixed ?? null;
+function findShadowUser(telegramUserId: number): ShadowUserRow | undefined {
+  return getDb().prepare('SELECT id, username, role FROM users WHERE telegram_user_id = ?')
+    .get(telegramUserId) as ShadowUserRow | undefined;
 }
 
-/**
- * Create (or return) the local admin user used by a Telegram Mini App session.
- * The random password hash keeps password login impossible for shadow users.
- */
-async function getOrCreateShadowUser(telegramUserId: number): Promise<ShadowUserRow> {
-  const existing = findShadowUser(telegramUserId);
-  if (existing) return existing;
-
+function createShadowUser(telegramUserId: number, passwordHash: string): ShadowUserRow {
   const db = getDb();
-  const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
   const base = `tg_${telegramUserId}`;
-
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const username =
-      attempt === 0 ? base : `${base}_${crypto.randomBytes(3).toString('hex')}`;
-    try {
-      const result = db
-        .prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
-        .run(username, passwordHash);
-      return { id: Number(result.lastInsertRowid), username, role: 'admin' };
-    } catch (err: any) {
-      const message = String(err?.message ?? '');
-      if (!/UNIQUE constraint failed/i.test(message)) {
-        throw new TelegramWebAppAuthError('Could not create a local user for the Telegram account', 500);
-      }
-      // A concurrent request may have created it — reuse that row if so.
-      const reuse = db
-        .prepare('SELECT id, username, role FROM users WHERE username = ?')
-        .get(username) as ShadowUserRow | undefined;
-      if (reuse) return reuse;
-    }
-  }
-
-  throw new TelegramWebAppAuthError('Could not create a local user for the Telegram account', 500);
+  const username = db.prepare('SELECT 1 FROM users WHERE username = ?').get(base)
+    ? `${base}_${crypto.randomBytes(16).toString('hex')}`
+    : base;
+  const result = db.prepare(
+    "INSERT INTO users (username, password_hash, role, telegram_user_id) VALUES (?, ?, 'admin', ?)"
+  ).run(username, passwordHash, telegramUserId);
+  return { id: Number(result.lastInsertRowid), username, role: 'admin' };
 }
 
 /**
@@ -223,6 +192,8 @@ export async function authenticateTelegramWebApp(
       503
     );
   }
+
+  if (!config.enabled) throw new TelegramWebAppAuthError('Telegram bot is disabled', 403);
 
   const validation = validateTelegramInitData(initData, config.bot_token);
   if (!validation.ok) {
@@ -249,8 +220,29 @@ export async function authenticateTelegramWebApp(
     );
   }
 
-  const localUser = await getOrCreateShadowUser(telegramUser.id);
-  const token = signToken({ id: localUser.id, username: localUser.username, role: localUser.role });
+  const passwordHash = findShadowUser(telegramUser.id)
+    ? undefined
+    : await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+  const db = getDb();
+  const exchange = db.transaction(() => {
+    const currentConfig = getTelegramConfig();
+    if (!currentConfig.enabled || currentConfig.bot_token !== config.bot_token
+      || !isTelegramUserAllowed(telegramUser.id)) {
+      throw new TelegramWebAppAuthError('Telegram access changed during sign-in', 403);
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const expiresAt = validation.authDate + getWebAppAuthMaxAgeSeconds();
+    if (expiresAt < now) throw new TelegramWebAppAuthError('Telegram init data has expired');
+    db.prepare('DELETE FROM telegram_webapp_exchanges WHERE expires_at < ?').run(now);
+    const inserted = db.prepare('INSERT OR IGNORE INTO telegram_webapp_exchanges VALUES (?, ?)')
+      .run(validation.digest, validation.authDate + MAX_AUTH_AGE_SECONDS);
+    if (!inserted.changes) throw new TelegramWebAppAuthError('Telegram init data was already used');
+    const localUser = findShadowUser(telegramUser.id) ?? createShadowUser(telegramUser.id, passwordHash!);
+    const { session_version } = db.prepare('SELECT session_version FROM users WHERE id = ?')
+      .get(localUser.id) as { session_version: number };
+    return { localUser, token: signToken(localUser, session_version) };
+  });
+  const { localUser, token } = exchange.immediate();
 
   return {
     token,

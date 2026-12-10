@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getDb } from './connection.js';
 
 interface Migration {
@@ -308,6 +309,32 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_notification_monitor_mutes_monitor ON notification_monitor_mutes(monitor_id);
       CREATE INDEX idx_incidents_monitor_started ON incidents(monitor_id, started_at);
     `,
+  },
+  {
+    version: 8,
+    name: 'revocable_credentials',
+    sql: `
+      ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN telegram_user_id INTEGER REFERENCES telegram_users(telegram_user_id);
+      CREATE UNIQUE INDEX users_telegram_identity ON users(telegram_user_id);
+      CREATE TABLE telegram_webapp_exchanges (
+        digest TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE INDEX telegram_webapp_exchange_expiry ON telegram_webapp_exchanges(expires_at);
+
+      -- Old Telegram accounts used names as identity. Retire their API tokens.
+      UPDATE users SET api_token = NULL WHERE EXISTS (
+        SELECT 1 FROM telegram_users t WHERE users.username = 'tg_' || t.telegram_user_id
+          OR instr(users.username, 'tg_' || t.telegram_user_id || '_') = 1
+      );
+    `,
+    run(db) {
+      const update = db.prepare('UPDATE users SET api_token = ? WHERE id = ?');
+      for (const { id, api_token } of db.prepare('SELECT id, api_token FROM users WHERE api_token IS NOT NULL').all()) {
+        update.run(createHash('sha256').update(api_token).digest('hex'), id);
+      }
+    },
   },
 ];
 

@@ -7,6 +7,9 @@ import { fileURLToPath } from 'url';
 
 export function createApp() {
   const app = express();
+  const trustedProxies = process.env.TRUST_PROXY?.trim();
+  if (trustedProxies) app.set('trust proxy', trustedProxies);
+
 
   // Security headers
   app.use(helmet({

@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import { platform } from 'os';
 import type { Monitor } from '@uptime-detective/shared';
 import type { CheckResult } from './http.js';
+import { resolveDestination } from '../outbound-network.js';
 import { processCheckResult } from './shared.js';
 
 // Only allow valid hostnames and IP addresses — no shell metacharacters
@@ -18,9 +19,16 @@ export async function performIcmpCheck(monitor: Monitor): Promise<CheckResult> {
   const timeoutSec = Math.ceil(monitor.timeout / 1000);
 
   const isWindows = platform() === 'win32';
+  let address: string;
+  try {
+    address = await resolveDestination(host);
+  } catch (error) {
+    return { status: 0, response_time: null, status_code: null, message: (error as Error).message };
+  }
+
   const args = isWindows
-    ? ['-n', '1', '-w', String(monitor.timeout), host]
-    : ['-c', '1', '-W', String(timeoutSec), host];
+    ? ['-n', '1', '-w', String(monitor.timeout), address]
+    : ['-c', '1', '-W', String(timeoutSec), address];
 
   const startTime = Date.now();
 

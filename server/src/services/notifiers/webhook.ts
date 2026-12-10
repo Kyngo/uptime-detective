@@ -1,3 +1,4 @@
+import { postNotification } from './http.js';
 import type { NotificationPayload } from './dispatcher.js';
 
 export interface WebhookConfig {
@@ -22,14 +23,13 @@ export async function sendWebhook(config: WebhookConfig, payload: NotificationPa
     headers['X-Signature-256'] = `sha256=${signature}`;
   }
 
-  const response = await fetch(config.url, {
+  const status = await postNotification(config.url, {
     method: config.method || 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(10000),
   });
 
-  if (!response.ok) {
-    throw new Error(`Webhook failed: ${response.status} ${response.statusText}`);
+  if (status < 200 || status >= 300) {
+    throw new Error(`Webhook failed: ${status}`);
   }
 }

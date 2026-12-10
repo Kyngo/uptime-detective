@@ -4,7 +4,7 @@ services:
     container_name: uptime-detective
     restart: unless-stopped
     ports:
-      - "3300:3300"
+      - "127.0.0.1:3300:3300"
     volumes:
       - uptime-data:/app/data
     tmpfs:
@@ -14,6 +14,7 @@ services:
       - NODE_ENV=production
       - PORT=3300
       - HOST=0.0.0.0
+      - TRUST_PROXY=${TRUST_PROXY:-}
       - DB_PATH=/app/data/uptime-detective.db
       - JWT_SECRET=${JWT_SECRET:-please-change-this-secret}
       - SETUP_TOKEN=${SETUP_TOKEN:-}
@@ -31,7 +32,7 @@ services:
       - TELEGRAM_ADMIN_USER_IDS=${TELEGRAM_ADMIN_USER_IDS:-}
       - TELEGRAM_API_BASE_URL=${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
       - TELEGRAM_WEBAPP_URL=${TELEGRAM_WEBAPP_URL:-}
-      - TELEGRAM_WEBAPP_AUTH_MAX_AGE=${TELEGRAM_WEBAPP_AUTH_MAX_AGE:-86400}
+      - TELEGRAM_WEBAPP_AUTH_MAX_AGE=${TELEGRAM_WEBAPP_AUTH_MAX_AGE:-300}
     cap_drop:
       - ALL
     cap_add:

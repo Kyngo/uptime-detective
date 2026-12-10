@@ -317,7 +317,7 @@ When a `telegram_webapp_url`/`TELEGRAM_WEBAPP_URL` is **not** configured, `/app`
 2. Telegram opens the URL in its WebView and appends `tgWebAppData` to the page URL (in the hash or the query string).
 3. The SPA detects `tgWebAppData`, strips it from the URL, and POSTs the raw `init_data` to `POST /api/v1/telegram/webapp/auth`.
 4. The server validates the `initData` HMAC signature with the bot token, checks `auth_date` freshness, and enforces the allow list.
-5. On success the server creates or reuses a shadow local user for the Telegram account (`tg_<id>`, role `admin`, random unusable password) and returns a normal JWT. The SPA stores the JWT and the dashboard loads logged in.
+5. On success the server creates or reuses a shadow local user for the Telegram account (`tg_<id>`, role `admin`, random unusable password) and returns a revocable JWT. Each signed launch payload can be exchanged once. The SPA stores the JWT and the dashboard loads logged in.
 6. On failure the SPA continues to the normal login page; the reason is shown in the browser console.
 
 The auth endpoint is public (it authenticates by signature, not by JWT), rate-limited to 20 requests per minute per IP, and never returns the bot token. Responses: `400` missing or malformed `init_data` (missing `init_data`, malformed query string, missing `hash`/`auth_date`/`user`, invalid user payload or ID), `401` invalid signature or expired/future `auth_date`, `403` Telegram user not allowed, `503` bot not configured. The rest of the API stays protected by the normal authentication.
@@ -326,7 +326,7 @@ The auth endpoint is public (it authenticates by signature, not by JWT), rate-li
 
 - **Telegram WebView** — the dashboard runs inside the Telegram in-app browser (iOS, Android, desktop). The UI is mobile-first; complex pages are tighter than in a full browser.
 - **Public reachability** — Telegram clients must be able to reach your instance URL over the public internet. Self-hosted instances on LAN-only hosts cannot use the Mini App.
-- **JWT lifetime** — the Mini App exchanges `initData` for a regular JWT, valid for `SESSION_EXPIRY` (default 7d). The `initData` payload itself is accepted for at most `TELEGRAM_WEBAPP_AUTH_MAX_AGE` seconds (default 24h), counted from `auth_date`.
+- **JWT lifetime** — the Mini App exchanges `initData` for a regular JWT, valid for `SESSION_EXPIRY` (default 7d). The `initData` payload itself is accepted for at most `TELEGRAM_WEBAPP_AUTH_MAX_AGE` seconds (default five minutes), counted from `auth_date`.
 - **No Bot API access from the browser** — the SPA never receives the bot token and cannot call the Telegram Bot API itself. All Telegram-specific operations go through the Uptime Detective server.
 - **Allow list is authoritative** — removing a user from the allow list blocks future Mini App logins for that Telegram account (existing JWT sessions follow the normal session rules).
 - **BotFather domain binding** — if the bot's domain is set in BotFather, the Mini App URL must be on that domain.
@@ -342,7 +342,7 @@ All variables are optional unless noted; the bot can also be fully configured fr
 | `TELEGRAM_ADMIN_USER_IDS` | — | Comma-separated Telegram user IDs allowed automatically when the server starts, before any web UI action (bootstrap allow list). |
 | `TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Telegram Bot API base URL. Useful for tests and for self-hosted Bot API servers/reverse proxies. |
 | `TELEGRAM_WEBAPP_URL` | — | Public HTTPS URL of the instance for the Mini App. Wins over the `telegram_webapp_url` setting. Must use `https://` (validated, because Telegram requires it). |
-| `TELEGRAM_WEBAPP_AUTH_MAX_AGE` | `86400` | Maximum accepted age of Mini App `initData` in seconds (24 hours). |
+| `TELEGRAM_WEBAPP_AUTH_MAX_AGE` | `300` | Maximum accepted age of Mini App `initData` in seconds (five minutes). |
 | `APP_URL` | — | Public base URL of the instance, used for monitor links in Telegram notifications and to make the heartbeat URL absolute in `/info` (without it, `/info` shows the relative `/api/v1/heartbeat/...` path). |
 
 See [Configuration](./configuration.md) for the full environment variable reference.
@@ -351,6 +351,7 @@ See [Configuration](./configuration.md) for the full environment variable refere
 
 - **Allowed Telegram users are instance admins.** They can create, delete and restart monitors and change the bot settings. Allow users the same way you would grant dashboard admin access.
 - **Token secrecy.** The bot token is a password. It is never logged and never returned by the API (only a truncated hint such as `12345678…:…wxyz` is shown). Anyone with the token can control the bot.
+- **Private chats.** Run commands in a direct message with the bot. Group responses never include monitor details.
 - **Allow list first.** Unknown users can only read their own numeric ID; all commands, buttons and Mini App logins are refused until an admin allows them.
 - **Environment-managed token.** A token set via `TELEGRAM_BOT_TOKEN` cannot be overwritten or cleared through the API, which prevents a compromised admin session from replacing the bot.
 - **Rate limits.** The Mini App auth endpoint is rate-limited per IP; `/ping` is rate-limited per user (one per 3 seconds). The polling loop backs off on Telegram errors.
@@ -395,7 +396,7 @@ Telegram's client may show a hash error, and the Uptime Detective API answers `4
 
 ### Mini App shows "auth_date expired"
 
-The `initData` payload is older than `TELEGRAM_WEBAPP_AUTH_MAX_AGE` (default 86400 seconds). Reopen the Mini App from the bot menu button. If the server clock is wrong, Telegram timestamps are rejected early — check the server clock.
+The `initData` payload is older than `TELEGRAM_WEBAPP_AUTH_MAX_AGE` (default 300 seconds). Reopen the Mini App from the bot menu button. If the server clock is wrong, Telegram timestamps are rejected early — check the server clock.
 
 ### Mini App login returns 503
 

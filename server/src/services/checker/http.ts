@@ -1,10 +1,9 @@
-import { lookup } from 'node:dns';
-import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { Worker } from 'node:worker_threads';
-import { fetch as undiciFetch, Agent, buildConnector } from 'undici';
+import { fetch as undiciFetch } from 'undici';
 import type { Monitor, CheckStatus } from '@uptime-detective/shared';
 import { processCheckResult } from './shared.js';
+import { createDispatcher } from '../outbound-network.js';
 
 export interface CheckResult {
   status: CheckStatus;
@@ -14,66 +13,6 @@ export interface CheckResult {
 }
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-const nonPublic = new BlockList();
-for (const [address, prefix] of [
-  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
-  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
-  ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
-  ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
-] as const) nonPublic.addSubnet(address, prefix, 'ipv4');
-
-for (const [address, prefix] of [
-  ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20],
-] as const) nonPublic.addSubnet(address, prefix, 'ipv6');
-
-const globalIpv6 = new BlockList();
-globalIpv6.addSubnet('2000::', 3, 'ipv6');
-
-export function isPrivateIp(ip: string): boolean {
-  const family = isIP(ip);
-  if (family === 4) return nonPublic.check(ip, 'ipv4');
-  return family !== 6 || !globalIpv6.check(ip, 'ipv6') || nonPublic.check(ip, 'ipv6');
-}
-
-class BlockedTargetError extends Error {
-  constructor() {
-    super('Blocked: target resolves to a private IP. Set ALLOW_PRIVATE_IPS=true to monitor internal services.');
-  }
-}
-
-const publicLookup: LookupFunction = (hostname, options, callback) => {
-  lookup(hostname, { ...options, all: true }, (error, addresses) => {
-    if (error) {
-      callback(error, '');
-    } else if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
-      callback(new BlockedTargetError(), '');
-    } else if (options.all) {
-      callback(null, addresses);
-    } else {
-      callback(null, addresses[0].address, addresses[0].family);
-    }
-  });
-};
-
-function createDispatcher(ignoreTls: boolean, allowPrivate: boolean): Agent {
-  const connect = buildConnector({
-    rejectUnauthorized: !ignoreTls,
-    lookup: allowPrivate ? undefined : publicLookup,
-  });
-  return new Agent({
-    maxResponseSize: MAX_RESPONSE_BYTES,
-    connect(options, callback) {
-      // IP literals bypass DNS. Apply the policy before every new connection.
-      const hostname = options.hostname.replace(/^\[|\]$/g, '');
-      if (!allowPrivate && isIP(hostname) && isPrivateIp(hostname)) {
-        callback(new BlockedTargetError(), null);
-        return;
-      }
-      connect(options, callback);
-    },
-  });
-}
-
 async function readBody(body: Awaited<ReturnType<typeof undiciFetch>>['body']): Promise<string> {
   if (!body) return '';
   const reader = body.getReader();
@@ -139,7 +78,7 @@ export async function performHttpCheck(monitor: Monitor): Promise<CheckResult> {
   }
 
   const signal = AbortSignal.timeout(monitor.timeout);
-  const dispatcher = createDispatcher(config.ignoreTls === true, process.env.ALLOW_PRIVATE_IPS === 'true');
+  const dispatcher = createDispatcher(config.ignoreTls === true);
   try {
     const response = await undiciFetch(target.href, {
       method, headers, body, signal, dispatcher,

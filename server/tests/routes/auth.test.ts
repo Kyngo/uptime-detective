@@ -16,6 +16,7 @@ vi.mock('../../src/db/connection.js', () => ({
   getDb: () => testDb,
 }));
 
+import { migrate } from '../../src/db/migrate.js';
 import { authRouter } from '../../src/routes/auth.js';
 import { signToken } from '../../src/middleware/auth.js';
 
@@ -35,17 +36,7 @@ describe('Auth Routes', () => {
     testDb.pragma('journal_mode = WAL');
     testDb.pragma('foreign_keys = ON');
 
-    // Create users table
-    testDb.exec(`
-      CREATE TABLE users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'admin',
-        api_token TEXT,
-        created_at TEXT DEFAULT (datetime('now'))
-      )
-    `);
+    migrate();
 
     // Insert test user
     const hash = await bcrypt.hash('password123', 12);
@@ -87,6 +78,13 @@ describe('Auth Routes', () => {
       expect(res.status).toBe(401);
     });
 
+    it('rejects invalid credential types without interrupting login', async () => {
+      await request(app).post('/api/v1/auth/login')
+        .send({ username: ['admin'], password: 'password123' }).expect(400);
+      await request(app).post('/api/v1/auth/login')
+        .send({ username: 'admin', password: 'password123' }).expect(200);
+    });
+
     it('returns 400 for missing fields', async () => {
       const res = await request(app)
         .post('/api/v1/auth/login')
@@ -118,27 +116,29 @@ describe('Auth Routes', () => {
       const res = await request(app)
         .put('/api/v1/auth/password')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ current_password: 'password123', new_password: 'newpass123' });
+        .send({ current_password: 'password123', new_password: 'new-password123' });
 
       expect(res.status).toBe(200);
       expect(res.body.message).toBe('Password updated');
 
-      // Verify new password works for login
+      await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${adminToken}`).expect(401);
+
+    // Verify new password works for login
       const loginRes = await request(app)
         .post('/api/v1/auth/login')
-        .send({ username: 'admin', password: 'newpass123' });
+        .send({ username: 'admin', password: 'new-password123' });
       expect(loginRes.status).toBe(200);
 
       // Reset password for other tests
       const hash = await bcrypt.hash('password123', 12);
-      testDb.prepare('UPDATE users SET password_hash = ? WHERE id = 1').run(hash);
+      testDb.prepare('UPDATE users SET password_hash = ?, session_version = 0 WHERE id = 1').run(hash);
     });
 
     it('returns 401 for wrong current password', async () => {
       const res = await request(app)
         .put('/api/v1/auth/password')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ current_password: 'wrong', new_password: 'newpass' });
+        .send({ current_password: 'wrong', new_password: 'new-password123' });
 
       expect(res.status).toBe(401);
     });
@@ -170,6 +170,11 @@ describe('Auth Routes', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.api_token).toMatch(/^ud_/);
+      const profile = await request(app).get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${res.body.api_token}`).expect(200);
+      expect(profile.body.has_api_token).toBe(true);
+      expect(profile.body).not.toHaveProperty('api_token');
+      expect(testDb.prepare('SELECT api_token FROM users WHERE id = 1').pluck().get()).not.toBe(res.body.api_token);
     });
   });
 

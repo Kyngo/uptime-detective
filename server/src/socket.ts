@@ -33,7 +33,13 @@ export function setupSocketIO(httpServer: HttpServer): Server<ClientToServerEven
       socket.leave(`monitor:${monitorId}`);
     });
 
+    const revalidate = setInterval(() => {
+      if (!authenticateToken(socket.handshake.auth.token)) socket.disconnect(true);
+    }, 15_000);
+    revalidate.unref();
+
     socket.on('disconnect', () => {
+      clearInterval(revalidate);
       console.log(`[socket] Client disconnected: ${socket.id}`);
     });
   });
@@ -44,4 +50,12 @@ export function setupSocketIO(httpServer: HttpServer): Server<ClientToServerEven
 export function getIO(): Server<ClientToServerEvents, ServerToClientEvents> {
   if (!io) throw new Error('Socket.IO not initialized');
   return io;
+}
+
+/** Drop established connections as soon as their credential is revoked. */
+export function disconnectInvalidSockets(): void {
+  if (!io) return;
+  for (const socket of io.sockets.sockets.values()) {
+    if (!authenticateToken(socket.handshake.auth.token)) socket.disconnect(true);
+  }
 }

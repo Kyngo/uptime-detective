@@ -38,14 +38,16 @@ Both are validated by the same middleware.
 { "token": "eyJ...", "user": { "id": 1, "username": "admin", "role": "admin" } }
 ```
 
+`GET /auth/me` returns `has_api_token`. The API token value is only returned at creation.
+
 ### PUT /auth/password
 
 ```json
 // Request
-{ "currentPassword": "...", "newPassword": "..." }
+{ "current_password": "...", "new_password": "..." }
 
 // Response 200
-{ "message": "Password changed" }
+{ "message": "Password updated" }
 ```
 
 ---

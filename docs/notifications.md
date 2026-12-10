@@ -31,7 +31,7 @@ Sends a POST request with JSON payload to your URL.
 }
 ```
 
-If `secret` is provided, a `X-Signature` header is added with the HMAC-SHA256 of the request body.
+If `secret` is provided, an `X-Signature-256` header is added with the HMAC-SHA256 of the request body.
 
 ### Email
 
@@ -47,7 +47,7 @@ Requires SMTP configuration in `.env` (see [Configuration](./configuration.md)).
 }
 ```
 
-Sends HTML-formatted emails with color-coded status indicators.
+SMTP connections require TLS. A channel with its own `smtp_host` uses that channel’s `smtp_user` and `smtp_pass`. Channels with no `smtp_host` use the instance transport.
 
 ### Slack
 
@@ -96,7 +96,7 @@ Uptime Detective runs **one global Telegram bot** per instance. Configure its to
 - `chat_id` — Telegram chat, group or channel ID the bot posts to. The bot must be a member of that chat.
 - `message_thread_id` — optional; target a specific topic in a forum group.
 - The global bot token is used for every `telegram` channel; it is never stored in the channel config.
-- A bot token must be configured (environment or Settings → Telegram Bot); otherwise sending fails with “Telegram bot is not configured”. The enable flag (`telegram_bot_enabled` / `TELEGRAM_BOT_ENABLED`) only controls chat control (long polling and commands), not notifications: with a token present, alerts are still delivered even when the bot is disabled for commands.
+- A bot token must be configured (environment or Settings → Telegram Bot); otherwise sending fails with “Telegram bot is not configured”. The enable flag (`telegram_bot_enabled` / `TELEGRAM_BOT_ENABLED`) controls chat commands and Mini App authentication. Alerts continue while a bot token is configured.
 - When `APP_URL` is set, each notification includes a link to `APP_URL/monitors/:id`.
 - **Mutes suppress notifications.** A monitor muted with `/mute` (or a global mute) does not send notifications while the mute is active, even though checks keep running.
 

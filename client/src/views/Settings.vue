@@ -6,21 +6,22 @@ import { useAuthStore } from '../stores/auth.js';
 const api = useApi();
 const auth = useAuthStore();
 
+const hasApiToken = ref(false);
 const apiToken = ref<string | null>(null);
 const currentPassword = ref('');
 const newPassword = ref('');
-const passwordMsg = ref('');
 const passwordError = ref('');
 const tokenMsg = ref('');
 
 onMounted(async () => {
   const user = await api.get<any>('/api/v1/auth/me');
-  apiToken.value = user.api_token;
+  hasApiToken.value = user.has_api_token;
 });
 
 async function generateToken() {
   const result = await api.post<any>('/api/v1/auth/api-token', {});
   apiToken.value = result.api_token;
+  hasApiToken.value = true;
   tokenMsg.value = 'Token generated! Copy it now — it won\'t be shown again.';
   setTimeout(() => tokenMsg.value = '', 5000);
 }
@@ -28,6 +29,7 @@ async function generateToken() {
 async function revokeToken() {
   await api.del('/api/v1/auth/api-token');
   apiToken.value = null;
+  hasApiToken.value = false;
   tokenMsg.value = 'Token revoked.';
   setTimeout(() => tokenMsg.value = '', 3000);
 }
@@ -37,11 +39,11 @@ function copyToken() {
 }
 
 async function changePassword() {
-  passwordMsg.value = '';
   passwordError.value = '';
   try {
     await api.put('/api/v1/auth/password', { current_password: currentPassword.value, new_password: newPassword.value });
-    passwordMsg.value = 'Password updated successfully.';
+    auth.logout();
+    window.location.assign('/login');
     currentPassword.value = '';
     newPassword.value = '';
   } catch (err: any) { passwordError.value = err.message; }
@@ -67,8 +69,8 @@ async function changePassword() {
       </div>
 
       <div class="flex gap-2">
-        <button @click="generateToken" class="px-3 py-2 text-sm bg-primary-600 text-white rounded hover:bg-primary-700">{{ apiToken ? 'Regenerate' : 'Generate Token' }}</button>
-        <button v-if="apiToken" @click="revokeToken" class="px-3 py-2 text-sm border border-red-300 text-red-600 rounded hover:bg-red-50">Revoke</button>
+        <button @click="generateToken" class="px-3 py-2 text-sm bg-primary-600 text-white rounded hover:bg-primary-700">{{ hasApiToken ? 'Regenerate' : 'Generate Token' }}</button>
+        <button v-if="hasApiToken" @click="revokeToken" class="px-3 py-2 text-sm border border-red-300 text-red-600 rounded hover:bg-red-50">Revoke</button>
       </div>
     </div>
 
@@ -76,7 +78,6 @@ async function changePassword() {
     <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
       <h2 class="font-semibold text-gray-900 dark:text-white mb-3">Change Password</h2>
 
-      <div v-if="passwordMsg" class="mb-3 p-2 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded text-green-700 dark:text-green-400 text-sm">{{ passwordMsg }}</div>
       <div v-if="passwordError" class="mb-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded text-red-700 dark:text-red-400 text-sm">{{ passwordError }}</div>
 
       <form @submit.prevent="changePassword" class="space-y-3">
@@ -86,7 +87,7 @@ async function changePassword() {
         </div>
         <div>
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">New Password</label>
-          <input v-model="newPassword" type="password" required minlength="6" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white" />
+          <input v-model="newPassword" type="password" required minlength="12" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white" />
         </div>
         <button type="submit" class="px-4 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700">Update Password</button>
       </form>

@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import { migrate } from '../../src/db/migrate.js';
 
 let testDb: Database.Database;
 
@@ -22,20 +23,6 @@ import {
 
 function createDb(): Database.Database {
   const db = new Database(':memory:');
-  db.exec(`
-    CREATE TABLE telegram_users (
-      telegram_user_id INTEGER PRIMARY KEY,
-      chat_id INTEGER,
-      username TEXT,
-      first_name TEXT,
-      last_name TEXT,
-      is_allowed INTEGER NOT NULL DEFAULT 0,
-      allowed_by INTEGER,
-      last_seen_at DATETIME,
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
   return db;
 }
 
@@ -43,6 +30,7 @@ describe('telegram allow list', () => {
   beforeEach(() => {
     testDb?.close();
     testDb = createDb();
+    migrate();
     vi.unstubAllEnvs();
   });
 

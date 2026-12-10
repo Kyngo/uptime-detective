@@ -11,7 +11,7 @@ interface StatusMonitor {
   current_status: MonitorStatus;
   uptime_90d: number | null;
   daily_bars: { date: string; uptime_pct: number | null; total_checks: number }[];
-  incidents: { started_at: string; cause: string | null; duration_seconds: number | null }[];
+  incidents: { started_at: string; duration_seconds: number | null }[];
 }
 
 type StatusSection = { monitors: StatusMonitor[] } & (
@@ -165,7 +165,7 @@ function statusText(status: string): string {
                 <div v-for="inc in monitor.incidents.slice(0, 3)" :key="inc.started_at" class="text-xs text-gray-600 dark:text-gray-400 mb-1">
                   <span class="text-red-500">●</span>
                   {{ new Date(inc.started_at).toLocaleDateString() }} —
-                  {{ inc.cause || 'Downtime detected' }}
+                  Downtime detected
                   <span v-if="inc.duration_seconds" class="text-gray-400">({{ Math.round(inc.duration_seconds / 60) }}min)</span>
                 </div>
               </div>

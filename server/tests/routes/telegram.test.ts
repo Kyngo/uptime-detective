@@ -11,7 +11,6 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import request from 'supertest';
 import express from 'express';
 import crypto from 'crypto';
-import jwt from 'jsonwebtoken';
 import Database from 'better-sqlite3';
 
 let testDb: Database.Database;
@@ -67,7 +66,8 @@ vi.mock('../../src/services/telegram/commands/index.js', () => ({
 import * as telegramApi from '../../src/services/telegram/api.js';
 import { telegramRouter } from '../../src/routes/telegram.js';
 import { stopTelegramBot } from '../../src/services/telegram/bot.js';
-import { signToken } from '../../src/middleware/auth.js';
+import { migrate } from '../../src/db/migrate.js';
+import { authenticateToken, signToken } from '../../src/middleware/auth.js';
 
 const api: any = telegramApi;
 const BOT_TOKEN = '123456789:AAFakeTokenForTests_1234567890';
@@ -149,60 +149,7 @@ describe('Telegram routes', () => {
     testDb = new Database(':memory:');
     testDb.pragma('journal_mode = WAL');
     testDb.pragma('foreign_keys = ON');
-    testDb.exec(`
-      CREATE TABLE users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        role TEXT DEFAULT 'admin' CHECK(role IN ('admin', 'viewer')),
-        api_token TEXT UNIQUE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE TABLE settings (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE TABLE groups (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        slug TEXT UNIQUE NOT NULL
-      );
-      CREATE TABLE monitors (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        type TEXT NOT NULL,
-        target TEXT NOT NULL,
-        active INTEGER DEFAULT 1,
-        group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL
-      );
-      CREATE TABLE notifications (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        type TEXT NOT NULL,
-        config JSON NOT NULL DEFAULT '{}',
-        is_default INTEGER DEFAULT 0
-      );
-      CREATE TABLE telegram_users (
-        telegram_user_id INTEGER PRIMARY KEY,
-        chat_id INTEGER,
-        username TEXT,
-        first_name TEXT,
-        last_name TEXT,
-        is_allowed INTEGER NOT NULL DEFAULT 0,
-        allowed_by INTEGER,
-        last_seen_at DATETIME,
-        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE TABLE monitor_mutes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        monitor_id INTEGER REFERENCES monitors(id) ON DELETE CASCADE,
-        muted_until DATETIME NOT NULL,
-        muted_by TEXT,
-        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+    migrate();
 
     app = createTestApp();
     adminToken = signToken({ id: 1, username: 'admin', role: 'admin' });
@@ -219,7 +166,7 @@ describe('Telegram routes', () => {
 
   beforeEach(() => {
     testDb.exec(
-      'DELETE FROM users; DELETE FROM settings; DELETE FROM telegram_users; DELETE FROM monitor_mutes; DELETE FROM notifications; DELETE FROM monitors;'
+      'DELETE FROM telegram_webapp_exchanges; DELETE FROM users; DELETE FROM settings; DELETE FROM telegram_users; DELETE FROM monitor_mutes; DELETE FROM notifications; DELETE FROM monitors;'
     );
     testDb
       .prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')")
@@ -636,12 +583,7 @@ describe('Telegram routes', () => {
       expect(res.body.user).toMatchObject({ username: 'tg_42', role: 'admin' });
       expect(res.body.telegram_user).toEqual({ id: 42, username: 'alice_tg' });
 
-      const decoded = jwt.verify(
-        res.body.token,
-        process.env.JWT_SECRET || 'dev-secret-change-me'
-      ) as any;
-      expect(decoded.id).toBe(res.body.user.id);
-      expect(decoded.role).toBe('admin');
+      expect(authenticateToken(res.body.token)).toMatchObject({ id: res.body.user.id, role: 'admin' });
     });
 
     it('returns 400 when init_data is missing', async () => {

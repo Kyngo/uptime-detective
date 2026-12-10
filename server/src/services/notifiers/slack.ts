@@ -1,3 +1,4 @@
+import { postNotification } from './http.js';
 import type { NotificationPayload } from './dispatcher.js';
 
 export interface SlackConfig {
@@ -42,14 +43,13 @@ export async function sendSlack(config: SlackConfig, payload: NotificationPayloa
     ],
   };
 
-  const response = await fetch(config.webhook_url, {
+  const status = await postNotification(config.webhook_url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10000),
   });
 
-  if (!response.ok) {
-    throw new Error(`Slack webhook failed: ${response.status}`);
+  if (status < 200 || status >= 300) {
+    throw new Error(`Slack webhook failed: ${status}`);
   }
 }

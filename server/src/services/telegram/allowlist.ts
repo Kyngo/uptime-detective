@@ -6,6 +6,7 @@
  * the web UI) but cannot execute commands.
  */
 import type { TelegramUserRecord } from '@uptime-detective/shared';
+import { disconnectInvalidSockets } from '../../socket.js';
 import { getDb } from '../../db/connection.js';
 import type { TelegramChat, TelegramUserInfo } from './types.js';
 
@@ -94,10 +95,17 @@ export function allowTelegramUser(
 
 export function denyTelegramUser(telegramUserId: number): boolean {
   const db = getDb();
-  const result = db
-    .prepare("UPDATE telegram_users SET is_allowed = 0, updated_at = datetime('now') WHERE telegram_user_id = ?")
-    .run(telegramUserId);
-  return result.changes > 0;
+  const deny = db.transaction(() => {
+    const result = db
+      .prepare("UPDATE telegram_users SET is_allowed = 0, updated_at = datetime('now') WHERE telegram_user_id = ?")
+      .run(telegramUserId);
+    db.prepare('UPDATE users SET session_version = session_version + 1, api_token = NULL WHERE telegram_user_id = ?')
+      .run(telegramUserId);
+    return result.changes > 0;
+  });
+  const changed = deny.immediate();
+  disconnectInvalidSockets();
+  return changed;
 }
 
 /**
@@ -114,7 +122,7 @@ export function bootstrapTelegramAdmins(): number[] {
 
   const added: number[] = [];
   for (const id of ids) {
-    if (!isTelegramUserAllowed(id)) {
+    if (!getTelegramUser(id)) {
       allowTelegramUser(id, { allowedBy: null });
       added.push(id);
     }

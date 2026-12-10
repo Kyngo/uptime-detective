@@ -3,6 +3,7 @@ import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import { z } from 'zod';
 import { getDb } from '../db/connection.js';
+import { newPassword } from '../services/passwords.js';
 import { signToken } from '../middleware/auth.js';
 
 export const setupRouter = Router();
@@ -11,7 +12,7 @@ const generatedSetupToken = randomBytes(24).toString('base64url');
 const setupInput = z.object({
   setup_token: z.string().min(1),
   username: z.string().trim().min(3).max(100),
-  password: z.string().min(6).refine(value => Buffer.byteLength(value) <= 72, 'Password must be at most 72 bytes'),
+  password: newPassword,
   notifications: z.array(z.object({
     name: z.string().trim().min(1),
     type: z.enum(['webhook', 'email', 'slack', 'discord', 'telegram']),
@@ -91,7 +92,7 @@ setupRouter.post('/complete', async (req, res) => {
       res.status(403).json({ error: 'Setup has already been completed' });
       return;
     }
-    res.json({ message: 'Setup completed successfully', ...session });
+    res.set('Cache-Control', 'no-store').json({ message: 'Setup completed successfully', ...session });
   } catch (err) {
     console.error('[setup] Error completing setup:', err);
     res.status(500).json({ error: 'Setup failed' });

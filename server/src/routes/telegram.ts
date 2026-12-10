@@ -15,6 +15,7 @@ import type {
   AllowTelegramUserRequest,
   UpdateTelegramSettingsRequest,
 } from '@uptime-detective/shared';
+import { getDb } from '../db/connection.js';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import {
   getTelegramConfig,
@@ -33,6 +34,8 @@ import {
   listTelegramUsers,
 } from '../services/telegram/allowlist.js';
 import { authenticateTelegramWebApp, TelegramWebAppAuthError } from '../services/telegram/webapp.js';
+
+import { disconnectInvalidSockets } from '../socket.js';
 
 export const telegramRouter = Router();
 
@@ -85,7 +88,7 @@ telegramRouter.post('/webapp/auth', webappAuthLimiter, async (req, res) => {
 
   try {
     const response = await authenticateTelegramWebApp(initData);
-    res.json(response);
+    res.set('Cache-Control', 'no-store').json(response);
   } catch (error) {
     if (error instanceof TelegramWebAppAuthError) {
       res.status(error.status).json({ error: error.message });
@@ -141,7 +144,16 @@ telegramRouter.put('/config', requireAdmin, async (req, res) => {
   }
 
   try {
-    updateTelegramSettings(patch);
+    const db = getDb();
+    db.transaction(() => {
+      const previous = getTelegramConfig();
+      updateTelegramSettings(patch);
+      const current = getTelegramConfig();
+      if ((previous.enabled && !current.enabled) || previous.bot_token !== current.bot_token) {
+        db.prepare('UPDATE users SET session_version = session_version + 1, api_token = NULL WHERE telegram_user_id IS NOT NULL').run();
+      }
+    }).immediate();
+    disconnectInvalidSockets();
   } catch (error) {
     if (error instanceof TelegramConfigError) {
       res.status(error.status).json({ error: error.message });

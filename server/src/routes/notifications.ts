@@ -4,13 +4,37 @@ import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { sendTestNotification } from '../services/notifiers/dispatcher.js';
 
 export const notificationsRouter = Router();
-notificationsRouter.use(authMiddleware);
+notificationsRouter.use('/notifications', authMiddleware, requireAdmin);
+notificationsRouter.use('/monitors/:monitorId/notifications', authMiddleware, requireAdmin);
+
+const channelTypes = ['webhook', 'email', 'slack', 'discord', 'telegram'];
+
+function isConfig(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function channelResponse(channel: { config: string; type: string }) {
+  const config = JSON.parse(channel.config);
+  const fields: Record<string, string[]> = {
+    webhook: ['method'],
+    slack: ['channel'],
+    discord: [],
+    email: ['to', 'from', 'smtp_host', 'smtp_port', 'smtp_secure'],
+    telegram: ['chat_id', 'message_thread_id'],
+  };
+  return {
+    ...channel,
+    config: Object.fromEntries((fields[channel.type] ?? []).flatMap(key =>
+      config?.[key] === undefined ? [] : [[key, config[key]]]
+    )),
+  };
+}
 
 // GET /api/v1/notifications
 notificationsRouter.get('/notifications', (req, res) => {
   const db = getDb();
   const channels = db.prepare('SELECT * FROM notifications ORDER BY name ASC').all() as any[];
-  res.json(channels.map((c) => ({ ...c, config: typeof c.config === 'string' ? JSON.parse(c.config) : c.config })));
+  res.json(channels.map(channelResponse));
 });
 
 // GET /api/v1/notifications/:id
@@ -18,7 +42,7 @@ notificationsRouter.get('/notifications/:id', (req, res) => {
   const db = getDb();
   const channel = db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(req.params.id)) as any;
   if (!channel) { res.status(404).json({ error: 'Channel not found' }); return; }
-  res.json({ ...channel, config: typeof channel.config === 'string' ? JSON.parse(channel.config) : channel.config });
+  res.json(channelResponse(channel));
 });
 
 // POST /api/v1/notifications
@@ -26,33 +50,41 @@ notificationsRouter.post('/notifications', (req, res) => {
   const db = getDb();
   const { name, type, config, is_default } = req.body;
 
-  if (!name || !type || !config) { res.status(400).json({ error: 'name, type, and config are required' }); return; }
-  const validTypes = ['webhook', 'email', 'slack', 'discord', 'telegram'];
-  if (!validTypes.includes(type)) { res.status(400).json({ error: `type must be one of: ${validTypes.join(', ')}` }); return; }
+  if (typeof name !== 'string' || !name.trim() || !type || !isConfig(config)) { res.status(400).json({ error: 'name, type, and config are required' }); return; }
+  if (!channelTypes.includes(type)) { res.status(400).json({ error: `type must be one of: ${channelTypes.join(', ')}` }); return; }
 
   const result = db.prepare(
     'INSERT INTO notifications (name, type, config, is_default) VALUES (?, ?, ?, ?)'
   ).run(name, type, JSON.stringify(config), is_default ? 1 : 0);
 
   const channel = db.prepare('SELECT * FROM notifications WHERE id = ?').get(result.lastInsertRowid) as any;
-  res.status(201).json({ ...channel, config: JSON.parse(channel.config) });
+  res.status(201).json(channelResponse(channel));
 });
 
 // PUT /api/v1/notifications/:id
 notificationsRouter.put('/notifications/:id', (req, res) => {
   const db = getDb();
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM notifications WHERE id = ?').get(id);
+  const existing = db.prepare('SELECT type, config FROM notifications WHERE id = ?').get(id) as { type: string; config: string } | undefined;
   if (!existing) { res.status(404).json({ error: 'Channel not found' }); return; }
 
   const { name, type, config, is_default } = req.body;
+  if ((name !== undefined && (typeof name !== 'string' || !name.trim()))
+    || (type !== undefined && !channelTypes.includes(type))
+    || (config !== undefined && !isConfig(config))) {
+    res.status(400).json({ error: 'Invalid notification channel' });
+    return;
+  }
+  const typeChanged = type !== undefined && type !== existing.type;
+  const nextConfig = config === undefined && !typeChanged ? null
+    : JSON.stringify({ ...(typeChanged ? {} : JSON.parse(existing.config)), ...config });
   db.prepare(`
     UPDATE notifications SET name = COALESCE(?, name), type = COALESCE(?, type),
     config = COALESCE(?, config), is_default = COALESCE(?, is_default) WHERE id = ?
-  `).run(name || null, type || null, config ? JSON.stringify(config) : null, is_default !== undefined ? (is_default ? 1 : 0) : null, id);
+  `).run(name || null, type || null, nextConfig, is_default !== undefined ? (is_default ? 1 : 0) : null, id);
 
   const channel = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id) as any;
-  res.json({ ...channel, config: typeof channel.config === 'string' ? JSON.parse(channel.config) : channel.config });
+  res.json(channelResponse(channel));
 });
 
 // DELETE /api/v1/notifications/:id
@@ -71,7 +103,8 @@ notificationsRouter.post('/notifications/:id/test', async (req, res) => {
     await sendTestNotification(Number(req.params.id));
     res.json({ message: 'Test notification sent' });
   } catch (err: any) {
-    res.status(500).json({ error: `Test failed: ${err.message}` });
+    console.error('[notify] Test delivery failed for channel', Number(req.params.id), err?.name);
+    res.status(500).json({ error: 'Test delivery failed. Check the channel configuration.' });
   }
 });
 
@@ -153,5 +186,5 @@ notificationsRouter.get('/monitors/:monitorId/notifications', (req, res) => {
     JOIN monitor_notifications mn ON mn.notification_id = n.id
     WHERE mn.monitor_id = ?
   `).all(Number(req.params.monitorId)) as any[];
-  res.json(channels.map((c) => ({ ...c, config: typeof c.config === 'string' ? JSON.parse(c.config) : c.config })));
+  res.json(channels.map(channelResponse));
 });
