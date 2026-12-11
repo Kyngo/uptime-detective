@@ -13,6 +13,7 @@ DATA_DIR="${APP_DIR}/data"
 CONFIG_DIR="/etc/${APP_NAME}"
 SERVICE_USER="${APP_NAME}"
 SERVICE_FILE="/etc/systemd/system/${APP_NAME}.service"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Colours for output
 RED='\033[0;31m'
@@ -41,7 +42,7 @@ info "Checking system dependencies..."
 
 if command -v apt-get &>/dev/null; then
     PKG_MANAGER="apt"
-    REQUIRED_PKGS=(curl ca-certificates build-essential python3 openssl)
+    REQUIRED_PKGS=(curl ca-certificates build-essential python3 openssl git)
 
     MISSING_PKGS=()
     for pkg in "${REQUIRED_PKGS[@]}"; do
@@ -58,7 +59,7 @@ if command -v apt-get &>/dev/null; then
 
 elif command -v dnf &>/dev/null; then
     PKG_MANAGER="dnf"
-    REQUIRED_PKGS=(curl ca-certificates gcc gcc-c++ make python3 openssl)
+    REQUIRED_PKGS=(curl ca-certificates gcc gcc-c++ make python3 openssl git)
 
     MISSING_PKGS=()
     for pkg in "${REQUIRED_PKGS[@]}"; do
@@ -74,7 +75,7 @@ elif command -v dnf &>/dev/null; then
 
 elif command -v yum &>/dev/null; then
     PKG_MANAGER="yum"
-    REQUIRED_PKGS=(curl ca-certificates gcc gcc-c++ make python3 openssl)
+    REQUIRED_PKGS=(curl ca-certificates gcc gcc-c++ make python3 openssl git)
 
     MISSING_PKGS=()
     for pkg in "${REQUIRED_PKGS[@]}"; do
@@ -89,11 +90,19 @@ elif command -v yum &>/dev/null; then
     fi
 
 else
-    error "Unsupported package manager. Install these manually: curl, build tools (gcc/g++/make), python3, openssl"
+    error "Unsupported package manager. Install these manually: curl, build tools (gcc/g++/make), python3, openssl, git"
     exit 1
 fi
 
 info "System dependencies OK."
+
+# Pull as the invoking user so Git can access their checkout and credentials.
+info "Updating source checkout..."
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+    sudo -u "$SUDO_USER" -H -- git -C "$SCRIPT_DIR" pull --ff-only
+else
+    git -C "$SCRIPT_DIR" pull --ff-only
+fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Install Node.js
@@ -143,9 +152,6 @@ fi
 
 info "Installing to ${APP_DIR}..."
 mkdir -p "$APP_DIR"
-
-# Determine source directory (where this script lives)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Install dependencies and build
 info "Installing dependencies..."
@@ -233,6 +239,9 @@ systemctl enable "$APP_NAME"
 chown -R root:root "$APP_DIR"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
 
+info "Restarting systemd service..."
+systemctl restart "$APP_NAME"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Done
 # ─────────────────────────────────────────────────────────────────────────────
@@ -247,7 +256,6 @@ info " Data:     ${DATA_DIR}/"
 info " Service:  ${APP_NAME}.service"
 info ""
 info " Commands:"
-info "   systemctl start ${APP_NAME}     # Start the service"
 info "   systemctl status ${APP_NAME}    # Check status"
 info "   journalctl -u ${APP_NAME} -f    # Follow logs"
 info ""
