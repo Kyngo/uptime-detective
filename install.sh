@@ -30,7 +30,7 @@ error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 # ─────────────────────────────────────────────────────────────────────────────
 
 if [[ $EUID -ne 0 ]]; then
-    error "This script must be run as root (or with sudo)."
+    error "This script must be run as root."
     exit 1
 fi
 
@@ -96,13 +96,8 @@ fi
 
 info "System dependencies OK."
 
-# Pull as the invoking user so Git can access their checkout and credentials.
 info "Updating source checkout..."
-if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
-    sudo -u "$SUDO_USER" -H -- git -C "$SCRIPT_DIR" pull --ff-only
-else
-    git -C "$SCRIPT_DIR" pull --ff-only
-fi
+git -C "$SCRIPT_DIR" pull --ff-only
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Install Node.js
