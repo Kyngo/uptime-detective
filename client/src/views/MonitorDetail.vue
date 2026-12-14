@@ -9,6 +9,7 @@ import {
   Chart as ChartJS, CategoryScale, LinearScale, PointElement,
   LineElement, Title, Tooltip, Legend, Filler,
 } from 'chart.js';
+import type { ChartOptions, ScriptableLineSegmentContext } from 'chart.js';
 import type { MonitorWithStatus, Check, ServerToClientEvents, UptimeResponse } from '@uptime-detective/shared';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
@@ -25,23 +26,47 @@ const loading = ref(true);
 const timeframe = ref('24h');
 const monitorId = computed(() => Number(route.params.id));
 
+const upColor = '#338dff';
+const downColor = '#ef4444';
+const upFill = 'rgba(51, 141, 255, 0.1)';
+const chartChecks = computed(() => [...checks.value].reverse());
+
 const chartData = computed(() => {
-  const data = [...checks.value].reverse();
+  const data = chartChecks.value;
   return {
     labels: data.map(c => new Date(c.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
     datasets: [{
       label: 'Response Time (ms)',
-      data: data.map(c => c.response_time),
-      borderColor: '#338dff',
-      backgroundColor: 'rgba(51, 141, 255, 0.1)',
-      fill: true, tension: 0.3, pointRadius: 0, pointHitRadius: 10,
+      // Draw failures without timing at the baseline so they remain visible.
+      data: data.map(c => c.response_time ?? (c.status === 0 ? 0 : null)),
+      borderColor: upColor,
+      backgroundColor: upFill,
+      segment: {
+        borderColor: ({ p0DataIndex, p1DataIndex }: ScriptableLineSegmentContext) =>
+          data[p0DataIndex].status === 0 || data[p1DataIndex].status === 0 ? downColor : upColor,
+      },
+      fill: true, tension: 0.3, pointHitRadius: 10,
+      pointRadius: data.map(c => c.status === 0 ? 2 : 0),
+      pointBackgroundColor: data.map(c => c.status === 0 ? downColor : upFill),
+      pointBorderColor: data.map(c => c.status === 0 ? downColor : upColor),
     }],
   };
 });
 
-const chartOptions = {
+const chartOptions: ChartOptions<'line'> = {
   responsive: true, maintainAspectRatio: false,
-  plugins: { legend: { display: false } },
+  plugins: {
+    legend: { display: false },
+    tooltip: {
+      callbacks: {
+        label({ dataIndex }) {
+          const check = chartChecks.value[dataIndex];
+          if (check.status !== 0) return undefined;
+          return check.response_time === null ? 'Down · No response time' : `Down · ${check.response_time} ms`;
+        },
+      },
+    },
+  },
   scales: { x: { grid: { display: false } }, y: { beginAtZero: true } },
 };
 
