@@ -35,8 +35,15 @@ groupsRouter.get('/groups/:id', (req, res) => {
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(Number(req.params.id));
   if (!group) { res.status(404).json({ error: 'Group not found' }); return; }
 
-  // Include monitors in this group
-  const monitors = db.prepare('SELECT * FROM monitors WHERE group_id = ? ORDER BY name ASC').all(Number(req.params.id));
+  // Keep monitor credentials out of responses to read-only users.
+  const columns = req.user!.role === 'admin'
+    ? '*'
+    : `id, name, type, target, interval, timeout, retries, retry_interval,
+       group_id, tags, active, created_at, updated_at, failure_threshold,
+       recovery_threshold, status, last_heartbeat_at,
+       '{}' AS config, NULL AS heartbeat_token`;
+  const monitors = db.prepare(`SELECT ${columns} FROM monitors WHERE group_id = ? ORDER BY name ASC`)
+    .all(Number(req.params.id));
   res.json({ ...group, monitors });
 });
 

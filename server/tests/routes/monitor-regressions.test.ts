@@ -14,6 +14,7 @@ import { signToken } from '../../src/middleware/auth.js';
 import { setupRouter } from '../../src/routes/setup.js';
 import { monitorsRouter } from '../../src/routes/monitors.js';
 import { heartbeatRouter } from '../../src/routes/heartbeat.js';
+import { groupsRouter } from '../../src/routes/groups.js';
 import { notificationsRouter } from '../../src/routes/notifications.js';
 import * as notificationHttp from '../../src/services/notifiers/http.js';
 import { dispatchNotifications, type NotificationPayload } from '../../src/services/notifiers/dispatcher.js';
@@ -29,7 +30,7 @@ import { stopAllMonitors } from '../../src/services/scheduler.js';
 function app() {
   const api = createApp();
   api.use('/api/v1/setup', setupRouter);
-  api.use('/api/v1', heartbeatRouter, publicStatusRouter, monitorsRouter, maintenanceRouter, notificationsRouter);
+  api.use('/api/v1', heartbeatRouter, publicStatusRouter, monitorsRouter, groupsRouter, maintenanceRouter, notificationsRouter);
   return api;
 }
 
@@ -101,6 +102,38 @@ describe('Monitor and setup regressions', () => {
     expect(rotated.body.heartbeat_token).not.toBe(monitor.heartbeat_token);
     await api.post(`/api/v1/heartbeat/${monitor.heartbeat_token}`).expect(404);
     await api.post(`/api/v1/heartbeat/${rotated.body.heartbeat_token}`).expect(200);
+  });
+
+  it('redacts monitor credentials in group details for viewers', async () => {
+    const adminToken = admin();
+    db.exec("INSERT INTO users (id, username, password_hash, role) VALUES (2, 'viewer', 'test', 'viewer')");
+    const viewer = `Bearer ${signToken({ id: 2, username: 'viewer', role: 'viewer' })}`;
+    const api = request(app());
+    const group = await api.post('/api/v1/groups').set('Authorization', adminToken)
+      .send({ name: 'Production' }).expect(201);
+    const heartbeat = createMonitor({
+      name: 'Heartbeat', target: 'job', type: 'heartbeat', group_id: group.body.id, active: false,
+    });
+    const http = createMonitor({
+      name: 'HTTP', target: 'https://example.com', type: 'http', group_id: group.body.id,
+      active: false, config: { headers: { Authorization: 'test-only-credential' } },
+    });
+    const path = `/api/v1/groups/${group.body.id}`;
+
+    await api.get(path).expect(401);
+    const adminRead = await api.get(path).set('Authorization', adminToken).expect(200);
+    expect(adminRead.body.monitors.find((m: any) => m.id === heartbeat.id).heartbeat_token)
+      .toBe(heartbeat.heartbeat_token);
+    expect(adminRead.body.monitors.find((m: any) => m.id === http.id).config)
+      .toContain('test-only-credential');
+
+    const viewerRead = await api.get(path).set('Authorization', viewer).expect(200);
+    expect(viewerRead.body.monitors.find((m: any) => m.id === heartbeat.id).heartbeat_token)
+      .toBeNull();
+    expect(viewerRead.body.monitors.find((m: any) => m.id === http.id).config)
+      .toBe('{}');
+    expect(JSON.stringify(viewerRead.body)).not.toContain('test-only-credential');
+    expect(JSON.stringify(viewerRead.body)).not.toContain(heartbeat.heartbeat_token);
   });
 
   it('labels recent recurring outages while retaining the confirmed status', async () => {
